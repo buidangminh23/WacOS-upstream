@@ -1152,3 +1152,4 @@
 { L"Opcional: cole sua chave grátis (50 pedidos/mês) do macosicons.com. Fica cifrada com DPAPI neste PC. Deixe vazio para remover.", L"Optional: paste your free 50/mo key from macosicons.com. Stored DPAPI-encrypted on this PC. Leave blank to remove." },
 { L"Cache de ícones", L"Icon cache" },
 { L"Limpar Cache", L"Clear Cache" },
+{ L"Mostrar apps sugeridos e recentes no Dock", L"Show suggested and recent apps in Dock" },

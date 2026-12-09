@@ -360,6 +360,8 @@ pub fn mesa_dock() -> Page {
     let anim = flag1("Animar aplicativos ao abrir", "animar_abertura", "1");
     let ind = flag1("Mostrar indicadores de aplicativos abertos", "indicadores", "1");
     let dl = flag1("Mostrar a pasta Downloads no Dock", "dock_downloads", "1");
+    // como o macOS: os 3 últimos apps fechados que não estão no Dock ficam depois da divisória (desligado por padrão)
+    let recentes = flag1("Mostrar apps sugeridos e recentes no Dock", "dock_recentes", "0");
     // Discord (vanerd): um botão no Dock que minimiza tudo e mostra a mesa (de novo, devolve as janelas)
     let mesa_btn = flag1("Mostrar o botão Mostrar Mesa no Dock", "dock_mostrar_mesa", "0");
     let previa = flag1("Mostrar a prévia das janelas ao parar o ponteiro", "dock_previa", "0"); // issue #467
@@ -379,7 +381,7 @@ pub fn mesa_dock() -> Page {
     let pers = link("Personalizar o Dock…", || push_page("Personalizar o Dock", personalizar_dock), 0, 0);
     let mut linhas = vec![dock];
     if dock_on {
-        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, min_icon, anim, velocidade, ind, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, pers]);
+        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, min_icon, anim, velocidade, ind, recentes, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, pers]);
     }
     p.groups.push(g(linhas, "Dock", ""));
     // como no macOS 15/26 (Mesa e Dock > Área de Trabalho e Organizador Visual)
