@@ -1154,3 +1154,4 @@
 { L"Limpar Cache", L"Clear Cache" },
 { L"Clicar duas vezes na barra de título de uma janela para", L"Double-click a window's title bar to" },
 { L"Não Fazer Nada", L"Do Nothing" },
+{ L"Mostrar apps sugeridos e recentes no Dock", L"Show suggested and recent apps in Dock" },

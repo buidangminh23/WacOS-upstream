@@ -860,9 +860,25 @@ pub fn refresh() -> bool {
             dirty_icons.push(new_id);
         }
     }
-    recent().clear();
+    // Mesa e Dock > "Mostrar apps sugeridos e recentes no Dock" (dock_recentes, desligado por padrão; o show-recents do
+    // Mac): os 3 últimos apps fechados que não estão fixos ficam depois da divisória. Desligado, o app sai do Dock
+    // assim que fecha, como antes
+    if shell::setting("dock_recentes", "0") == "1" {
+        for a in list().iter_mut() {
+            if a.pinned || !a.wins.is_empty() || a.recent || a.launched_at > 0.0 {
+                continue;
+            }
+            recent().retain(|r| r != &a.id);
+            recent().insert(0, a.id.clone());
+            a.recent = true;
+        }
+        recent().truncate(3);
+    } else {
+        recent().clear();
+    }
+    let recentes = recent().clone();
     let now_anim = crate::anim::now();
-    list().retain(|a| a.pinned || !a.wins.is_empty() || (a.launched_at > 0.0 && now_anim - a.launched_at <= 20000.0));
+    list().retain(|a| a.pinned || !a.wins.is_empty() || (a.recent && recentes.contains(&a.id)) || (a.launched_at > 0.0 && now_anim - a.launched_at <= 20000.0));
     let (p, o): (Vec<App>, Vec<App>) = std::mem::take(list()).into_iter().partition(|a| a.pinned);
     *list() = p.into_iter().chain(o).collect();
     static PERFIS_ANTES: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
