@@ -996,6 +996,14 @@ pub fn custom_icon(name: &str, exe: &str) -> String {
     if dir.is_empty() {
         return String::new();
     }
+    // <nome>.<estilo>.png (ex.: chrome.escuro.png): o ícone já desenhado para aquele estilo, como os do Dock do Mac no
+    // Escuro; vale antes do <nome>.png e vai sem o filtro do estilo (dock::styled_custom)
+    let st = crate::ui::icon_style();
+    if st != "padrao" {
+        if let Some(f) = custom_keys(name, exe).into_iter().map(|k| format!("{dir}{k}.{st}.png")).find(|f| std::path::Path::new(f).exists()) {
+            return f;
+        }
+    }
     custom_keys(name, exe).into_iter().map(|k| format!("{dir}{k}.png")).find(|f| std::path::Path::new(f).exists()).unwrap_or_default()
 }
 pub fn has_custom_icon(name: &str, exe: &str) -> bool {
