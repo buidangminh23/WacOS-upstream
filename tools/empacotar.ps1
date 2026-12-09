@@ -57,6 +57,9 @@ if (-not $SemSistema) {
 foreach ($pasta in 'icones', 'sons') {
     if (Test-Path "$root\$pasta") { robocopy "$root\$pasta" "$pkg\$pasta" /E /NFL /NDL /NJH /NJS /NP | Out-Null }
 }
+# Espelhamento do iPhone (iphone-mirror, GPL-3.0): o app em Python vai inteiro, sem os caches; o ambiente Python é criado
+# no primeiro uso (Central de Controle > Espelhar Tela > Espelhamento do iPhone roda o install.bat --wacos)
+if (Test-Path "$root\iphone-mirror") { robocopy "$root\iphone-mirror" "$pkg\iphone-mirror" /E /XD __pycache__ /NFL /NDL /NJH /NJS /NP | Out-Null }
 # o cursor do tema Leopard (o Shell aplica ao entrar no tema e devolve o anterior ao sair: ponteiro::TemaLeopard)
 if (Test-Path "$root\cursor\Leopard") { robocopy "$root\cursor\Leopard" "$pkg\cursor-leopard\Leopard" /E /NFL /NDL /NJH /NJS /NP | Out-Null }
 

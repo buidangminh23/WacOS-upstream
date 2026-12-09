@@ -1092,6 +1092,8 @@
 { L"Mesa e Finder", L"Desktop & Finder" },
 { L"Tela e Brilho", L"Display & Brightness" },
 { L"Espelhar Tela", L"Screen Mirroring" },
+{ L"Espelhamento do iPhone", L"iPhone Mirroring" },
+{ L"Transmitir Tela…", L"Cast Screen…" },
 { L"Modo Escuro", L"Dark Mode" },
 { L"Sons", L"Sounds" },
 { L"Mostrar Mesa", L"Show Desktop" },

@@ -715,6 +715,24 @@ void Key(WORD vk, bool up) {
     SendInput(1, &in, sizeof(in));
 }
 
+// Espelhamento do iPhone: o iPhone Mirror (GPL-3.0, <instalação>\iphone-mirror) recebe o AirPlay do iPhone numa janela
+// em forma de iPhone. Já instalado (venv em %LOCALAPPDATA%\iPhoneMirror): abre. Se não: o install.bat --wacos cria o
+// ambiente Python, o atalho "iPhone Mirroring" no Menu Iniciar e abre o app no fim (precisa do Python 3.11+ no PATH)
+void AbrirIphoneMirroring() {
+    std::wstring app = shell::dir.substr(0, shell::dir.find_last_of(L'\\')) + L"\\iphone-mirror";
+    wchar_t la[MAX_PATH] = {};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", la, MAX_PATH);
+    std::wstring pyw = std::wstring(la) + L"\\iPhoneMirror\\venv\\Scripts\\pythonw.exe";
+    if (GetFileAttributesW(pyw.c_str()) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW((app + L"\\iphone_mirror").c_str()) != INVALID_FILE_ATTRIBUTES) {
+        shell::Abrir(L"open", pyw.c_str(), L"-m iphone_mirror", app.c_str(), SW_SHOWNORMAL);
+        return;
+    }
+    std::wstring bat = app + L"\\install.bat";
+    if (GetFileAttributesW(bat.c_str()) == INVALID_FILE_ATTRIBUTES) { Log(L"iPhone Mirroring: %ls não encontrado", bat.c_str()); return; }
+    std::wstring args = L"/c \"\"" + bat + L"\" --wacos\"";
+    shell::Abrir(L"open", L"cmd.exe", args.c_str(), app.c_str(), SW_SHOWNORMAL);
+}
+
 // ================= desenho
 struct Pal { D2D1_COLOR_F tint, tile, tileLine, text, text2, off, offGlyph, track, fill, knobIcon; };
 Pal Colors() {
@@ -2320,10 +2338,26 @@ void Click(D2D1_POINT_2F p) {
     }
     case H_MISSION: Close(); missioncontrol::Toggle(); return;
     case H_STAGE: palco::Toggle(); Paint(); return;
-    case H_MIRROR:  // Win+K: Transmitir (o Espelhamento de Tela do Windows)
-        Close();
-        Key(VK_LWIN, false); Key('K', false); Key('K', true); Key(VK_LWIN, true);
-        return;
+    case H_MIRROR: {  // como no Mac: Espelhamento do iPhone (iphone-mirror, receptor AirPlay) ou Transmitir (Win+K)
+        std::vector<ctxmenu::Item> items;
+        ctxmenu::Item ip; ip.label = Tr(L"Espelhamento do iPhone"); ip.id = 1; items.push_back(ip);
+        ctxmenu::Item sep; sep.separator = true; items.push_back(sep);
+        ctxmenu::Item cast; cast.label = Tr(L"Transmitir Tela…"); cast.id = 2; items.push_back(cast);
+        RECT wr; GetWindowRect(g_wnd, &wr);
+        float sc = Sc();
+        POINT pt{ wr.left + (LONG)(hit->r.left * sc), wr.top + (LONG)(hit->r.bottom * sc) };
+        g_menu = true;
+        int id = ctxmenu::ShowItems(g_wnd, pt, items);
+        g_menu = false;
+        if (id == 1) { Close(); AbrirIphoneMirroring(); return; }
+        if (id == 2) {
+            Close();
+            Key(VK_LWIN, false); Key('K', false); Key('K', true); Key(VK_LWIN, true);
+            return;
+        }
+        SetForegroundWindow(g_wnd);
+        break;
+    }
     case H_DISPLAY: if (Tahoe()) { OpenDetail(D_TELA, hit->r); Paint(); return; } OpenSettings(L"telas"); return;
     case H_SOUND: if (Tahoe()) { OpenDetail(D_SOM, hit->r); Paint(); return; } OpenSettings(L"som"); return;
     case H_BRIGHT: case H_VOLUME:

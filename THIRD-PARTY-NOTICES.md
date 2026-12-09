@@ -55,3 +55,16 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## iPhone Mirror for Windows
+
+The `iphone-mirror/` folder is iPhone Mirror for Windows (an AirPlay screen-mirroring receiver written in Python),
+included as a separate program that WacOS launches from Control Center > Screen Mirroring > iPhone Mirroring. It is
+licensed under the GNU General Public License v3.0; the full text is in `iphone-mirror/LICENSE`, and the *playfair*
+FairPlay code it uses is covered by `iphone-mirror/licenses/playfair-LICENSE.md`. Credits for UxPlay, RPiPlay,
+shairplay, WebDriverAgent and pymobiledevice3 are in `iphone-mirror/README.md`.
+
+Changes made for WacOS: `install.bat` accepts `--wacos` (creates only a Start menu shortcut named
+"iPhone Mirroring" and starts the app when done); `iphone_mirror/ui.py` draws the waiting-screen
+address line and Wi-Fi hint as two wrapped lines inside the rounded corners, and its hover bar uses
+macOS-style traffic lights with Home Screen and App Switcher buttons. Nothing else was modified.

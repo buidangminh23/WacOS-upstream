@@ -95,7 +95,7 @@ if (Test-Path "$src\cursor-leopard\Leopard") {
     robocopy "$src\cursor-leopard\Leopard" "$dest\cursor\Leopard" /E /NFL /NDL /NJH /NJS /NP | Out-Null
     Anota 'copiado: cursor\Leopard'
 }
-foreach ($pasta in 'bin', 'icones', 'sons', 'tools') {
+foreach ($pasta in 'bin', 'icones', 'sons', 'tools', 'iphone-mirror') {
     if (Test-Path "$src\$pasta") {
         robocopy "$src\$pasta" "$dest\$pasta" /E /NFL /NDL /NJH /NJS /NP /XF *.log | Out-Null
         Anota "copiado: $pasta"

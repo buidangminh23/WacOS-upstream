@@ -1092,6 +1092,8 @@
 { L"Mesa e Finder", L"Màn hình nền & Finder" },
 { L"Tela e Brilho", L"Màn hình & Độ sáng" },
 { L"Espelhar Tela", L"Phản chiếu màn hình" },
+{ L"Espelhamento do iPhone", L"Phản chiếu iPhone" },
+{ L"Transmitir Tela…", L"Truyền màn hình…" },
 { L"Modo Escuro", L"Chế độ tối" },
 { L"Sons", L"Âm thanh" },
 { L"Mostrar Mesa", L"Hiển thị màn hình nền" },

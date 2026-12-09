@@ -445,7 +445,7 @@ static void DoInstall(bool update) {
     // 1. arquivos (quando a fonte não é a própria instalação)
     if (_wcsicmp(g_src.c_str(), g_dest.c_str())) {
         std::vector<std::pair<wstring, wstring>> trees;
-        for (auto d : { L"bin", L"icones", L"sons", L"tools" }) if (IsDir(g_src + L"\\" + d)) trees.push_back({ g_src + L"\\" + d, g_dest + L"\\" + d });
+        for (auto d : { L"bin", L"icones", L"sons", L"tools", L"iphone-mirror" }) if (IsDir(g_src + L"\\" + d)) trees.push_back({ g_src + L"\\" + d, g_dest + L"\\" + d });
         if (IsDir(g_src + L"\\cursor-leopard\\Leopard")) trees.push_back({ g_src + L"\\cursor-leopard\\Leopard", g_dest + L"\\cursor\\Leopard" });
         int fails = CopyTrees(trees, 0.05f, 0.7f);
         // o próprio instalador vai junto (Aplicativos instalados chama ele para desinstalar)
