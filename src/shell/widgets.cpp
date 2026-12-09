@@ -716,30 +716,60 @@ void Paint(Widget& wd) {
 void PaintAll() { for (auto& w : g_w) Paint(w); }
 
 // a janela mais alta da área de trabalho (Progman / WorkerW): os widgets ficam logo acima dela
+bool IsOurs(HWND h) { if (h && h == g_ghost) return true; for (auto& w : g_w) if (w.wnd == h || w.back == h) return true; return false; }
+// janela comum de app na tela (não topmost, não nossa, não minimizada nem escondida pelo DWM)
+bool IsAppWindow(HWND h) {
+    if (!IsWindowVisible(h) || IsIconic(h) || IsOurs(h)) return false;
+    if (GetWindowLongW(h, GWL_EXSTYLE) & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return false;
+    int cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) return false;
+    RECT r{}; GetWindowRect(h, &r);
+    return r.right - r.left > 40 && r.bottom - r.top > 40;
+}
+// a janela mais alta da área de trabalho que esteja abaixo de todas as janelas de app: a mesa recém-criada do Shell
+// às vezes nasce no topo por um instante, e os widgets iam junto para cima das janelas (09/12/2026)
 HWND DesktopTop() {
+    HWND found = nullptr;
     for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
         wchar_t c[32] = {}; GetClassNameW(w, c, 32);
-        if (mesa::IsDeskClass(c) && IsWindowVisible(w)) return w;
+        if (mesa::IsDeskClass(c) && IsWindowVisible(w)) { if (!found) found = w; }
+        else if (found && IsAppWindow(w)) found = nullptr;  // há app abaixo dela: não é a mesa de baixo
     }
-    return nullptr;
+    return found;
 }
-bool IsOurs(HWND h) { if (h && h == g_ghost) return true; for (auto& w : g_w) if (w.wnd == h || w.back == h) return true; return false; }
 
 void PlaceAtDesktop(Widget& wd) {
     HWND desk = DesktopTop();
     HWND above = desk ? GetWindow(desk, GW_HWNDPREV) : nullptr;
     while (above && IsOurs(above)) above = GetWindow(above, GW_HWNDPREV);  // acima dos outros widgets também
     g_placing = true;
-    SetWindowPos(wd.wnd, above ? above : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetWindowPos(wd.back, wd.wnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    // sem a mesa ainda (o Shell acabou de abrir): por baixo de tudo, nunca por cima das janelas; a checagem seguinte
+    // (BelowDesktop) põe o widget logo acima da mesa quando ela aparecer
+    // o widget é janela possuída pelo fundo (wd.back), e o Windows não põe a possuída abaixo da dona: desce o fundo
+    // primeiro (a possuída vem junto, logo acima dele) e depois acerta o widget por cima do fundo
+    HWND after = desk ? (above ? above : HWND_TOP) : HWND_BOTTOM;
+    // a janela logo acima da mesa pode ser de um processo elevado (a DeskflowDesk do Deskflow, quando o mouse vai para
+    // o Mac): o Windows recusa pôr a nossa depois dela (ERROR_ACCESS_DENIED) e os widgets ficavam por cima das janelas
+    // (09/12/2026). Recusou: tenta a de cima, até achar uma que aceite
+    for (int tries = 0; tries < 32; tries++) {
+        if (SetWindowPos(wd.back, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)) break;
+        if (after == HWND_TOP || after == HWND_BOTTOM) break;
+        do after = GetWindow(after, GW_HWNDPREV); while (after && IsOurs(after));
+        if (!after) after = HWND_TOP;
+    }
+    HWND overBack = GetWindow(wd.back, GW_HWNDPREV);
+    if (overBack != wd.wnd) SetWindowPos(wd.wnd, overBack ? overBack : HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     g_placing = false;
 }
 // alguém (o Explorer, "mostrar a mesa") pôs a mesa por cima dos widgets?
+// ...ou ficou por cima de uma janela de app (o widget nunca cobre as janelas, como no Mac)
 bool BelowDesktop(const Widget& wd) {
+    HWND desk = DesktopTop();
+    bool seen = false;
     for (HWND w = GetTopWindow(nullptr); w; w = GetWindow(w, GW_HWNDNEXT)) {
-        if (w == wd.wnd) return false;
-        wchar_t c[32] = {}; GetClassNameW(w, c, 32);
-        if (mesa::IsDeskClass(c) && IsWindowVisible(w)) return true;
+        if (w == wd.wnd) { seen = true; continue; }
+        if (w == desk) return !seen;
+        if (seen && IsAppWindow(w)) return true;
     }
     return false;
 }

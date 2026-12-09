@@ -737,7 +737,7 @@ std::vector<BYTE> Jail(UINT w, UINT h, const std::vector<BYTE>& src, bool dark) 
         float cov = std::clamp(0.5f - d, 0.f, 1.f);
         if (cov <= 0) continue;
         float t = py / Hh;  // degradê de cima para baixo
-        float c = dark ? (0.30f - 0.08f * t) : (0.96f - 0.10f * t);
+        float c = dark ? (0.122f - 0.055f * t) : (0.96f - 0.10f * t);  // escuro: Dock do macOS 27 medido (09/12/2026), 31 no alto e 17 embaixo
         BYTE v = (BYTE)std::lround(c * 255 * cov), al = (BYTE)std::lround(255 * cov);
         BYTE* o = &out[((size_t)y * w + x) * 4];
         o[0] = o[1] = o[2] = v; o[3] = al;
@@ -817,6 +817,11 @@ std::wstring IconName(const App& a) { return a.finder ? L"Finder" : a.name; }
 std::wstring IconExe(const App& a) { return a.finder ? L"" : a.exe.empty() ? a.id : a.exe; }
 std::wstring CustomIconPath(const App& a) { return apps::CustomIcon(IconName(a), IconExe(a)); }
 std::map<std::wstring, bool> g_customIcon;  // app -> tem ícone próprio (desenhado como os do pacote)
+// <nome>.<estilo>.png (apps::CustomIcon): já vem desenhado para o estilo, sem o filtro
+bool StyledCustom(const std::wstring& f, const std::wstring& st) {
+    std::wstring suf = L"." + st + L".png";
+    return f.size() > suf.size() && !_wcsicmp(f.c_str() + f.size() - suf.size(), suf.c_str());
+}
 
 // O ícone próprio do Launchpad no Dock (pedido no Discord, 24/11/2026): Launchpad.png na pasta dos ícones próprios,
 // escolhido pelo botão direito > Alterar Ícone…; nullptr = o do pacote
@@ -832,7 +837,7 @@ ID2D1Bitmap* LaunchpadProprio(ID2D1RenderTarget* rt) {
     g_customIcon[L"launchpad:"] = ok;
     if (!ok) return nullptr;
     std::wstring st = ui::IconStyle();
-    if (st != L"padrao") ui::StyleIcon(w, h, px, st);
+    if (st != L"padrao" && !StyledCustom(f, st)) ui::StyleIcon(w, h, px, st);
     ID2D1Bitmap* b = ui::Bitmap(rt, w, h, px);
     View().bmps[L"proprio:launchpad"] = b;
     return b;
@@ -851,7 +856,7 @@ ID2D1Bitmap* IconBitmap(ID2D1RenderTarget* rt, App& a) {
             g_customIcon[a.id] = ok;
             if (ok) {
                 std::wstring st = ui::IconStyle();
-                if (st != L"padrao") ui::StyleIcon(w, h, px, st);
+                if (st != L"padrao" && !StyledCustom(f, st)) ui::StyleIcon(w, h, px, st);
                 ID2D1Bitmap* b = ui::Bitmap(rt, w, h, px);
                 View().bmps[L"proprio:" + a.id] = b;
                 if (b) return b;

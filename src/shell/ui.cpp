@@ -597,18 +597,57 @@ void ui::StyleIcon(UINT w, UINT h, std::vector<BYTE>& px, const std::wstring& st
     if (style == L"transparente" || style == L"tingido") { GlassIcon(w, h, px, style == L"tingido", tr, tg, tb, dark); return; }
     // Escuro: só ícone de fundo claro tem o fundo trocado (o "Live" do Ableton já é escuro, com letra branca).
     // O fundo é o que aparece perto da borda do desenho: média da claridade numa faixa a ~12% da borda.
-    bool lightBg = false;
+    bool lightBg = false, grayBg = false;
+    float gbr = 0, gbg = 0, gbb = 0;
     if (style == L"escuro") {
-        double sum = 0; int n = 0;
+        double sum = 0, sr = 0, sg = 0, sb = 0; int n = 0;
         auto at = [&](UINT x, UINT y) {
             const BYTE* q = &px[((size_t)y * w + x) * 4];
             if (q[3] < 200) return;
             sum += (0.2126 * q[2] + 0.7152 * q[1] + 0.0722 * q[0]) / q[3]; n++;
+            sr += (double)q[2] / q[3]; sg += (double)q[1] / q[3]; sb += (double)q[0] / q[3];
         };
         UINT m = std::max(2u, w * 12 / 100);
         for (UINT k = m; k + m < w; k++) { at(k, m); at(k, h - 1 - m); }
         for (UINT k = m; k + m < h; k++) { at(m, k); at(w - 1 - m, k); }
         lightBg = n > 0 && sum / n > 0.6;
+        // macOS 27 Escuro (Dock do Mac medido 09/12/2026): o Ajustes de fundo cinza médio (~0,52) também ganha o
+        // quadrado grafite; só o que tem a cor do fundo escurece, a engrenagem clara fica
+        if (n > 0) { gbr = (float)(sr / n); gbg = (float)(sg / n); gbb = (float)(sb / n); }
+        if (n > 0 && !lightBg) {
+            float mx = std::max({ gbr, gbg, gbb }), mn = std::min({ gbr, gbg, gbb });
+            grayBg = sum / n > 0.35 && mx > 0 && (mx - mn) / mx < 0.12f;
+        }
+    }
+    // o fundo cinza é a região ligada à borda (tolerância entre vizinhos, o degradê passa; o contorno da engrenagem não)
+    std::vector<BYTE> fundo;
+    if (grayBg || lightBg) {
+        fundo.assign((size_t)w * h, 0);
+        auto lumAt = [&](size_t i) { const BYTE* q = &px[i * 4]; return q[3] ? (0.2126f * q[2] + 0.7152f * q[1] + 0.0722f * q[0]) / q[3] : -1.f; };
+        std::vector<size_t> pilha;
+        UINT m = std::max(2u, w * 12 / 100);
+        for (UINT k = m; k + m < w; k++) for (size_t i : { (size_t)m * w + k, (size_t)(h - 1 - m) * w + k, (size_t)k * w + m, (size_t)k * w + (w - 1 - m) }) {
+            float l0 = lumAt(i);
+            if (px[i * 4 + 3] >= 200 && std::fabs(l0 - (float)(0.2126f * gbr + 0.7152f * gbg + 0.0722f * gbb)) < 0.12f && !fundo[i]) { fundo[i] = 1; pilha.push_back(i); }
+        }
+        while (!pilha.empty()) {
+            size_t i = pilha.back(); pilha.pop_back();
+            UINT x = (UINT)(i % w), y = (UINT)(i / w);
+            float l0 = lumAt(i);
+            auto tenta = [&](size_t j) {
+                if (fundo[j] || px[j * 4 + 3] < 200) return;
+                const BYTE* q = &px[j * 4];
+                float r = q[2] / 255.f * 255 / q[3], g = q[1] / 255.f * 255 / q[3], b = q[0] / 255.f * 255 / q[3];
+                float mx = std::max({ r, g, b }), mn = std::min({ r, g, b });
+                if (mx > 0 && (mx - mn) / mx > 0.12f) return;
+                if (std::fabs(lumAt(j) - l0) > 0.025f) return;
+                fundo[j] = 1; pilha.push_back(j);
+            };
+            if (x > 0) tenta(i - 1);
+            if (x + 1 < w) tenta(i + 1);
+            if (y > 0) tenta(i - w);
+            if (y + 1 < h) tenta(i + w);
+        }
     }
     for (size_t i = 0; i < (size_t)w * h; i++) {
         BYTE* p = &px[i * 4];
@@ -619,7 +658,18 @@ void ui::StyleIcon(UINT w, UINT h, std::vector<BYTE>& px, const std::wstring& st
         float mx = std::max({ r, g, b }), mn = std::min({ r, g, b }), sat = mx > 0 ? (mx - mn) / mx : 0;
         float nr = r, ng = g, nb = b, na = a;
         if (style == L"escuro") {
+            if (grayBg) {
+                if (!fundo[i]) continue;
+                float t = 0.122f - 0.055f * ((float)(i / w) / h);  // 31 no alto, 17 embaixo (Dock do macOS 27)
+                nr = ng = nb = t;
+                goto escrever;
+            }
             if (!lightBg) continue;  // fundo já escuro ou colorido: fica como está
+            if (fundo[i]) {  // o fundo ligado à borda (com a sombra suave do desenho) vira o grafite do Dock do Mac
+                float t = 0.122f - 0.055f * ((float)(i / w) / h);
+                nr = ng = nb = t;
+                goto escrever;
+            }
             float bg = std::clamp((l - 0.62f) / 0.3f, 0.f, 1.f) * std::clamp(1 - sat / 0.3f, 0.f, 1.f);  // fundo claro e pouco colorido
             float d = 0.13f + 0.10f * (1 - l);
             nr = r + (d - r) * bg; ng = g + (d - g) * bg; nb = b + (d - b) * bg;
@@ -634,6 +684,7 @@ void ui::StyleIcon(UINT w, UINT h, std::vector<BYTE>& px, const std::wstring& st
             nr = tr * v + (1 - tr * v) * k * 0.8f; ng = tg * v + (1 - tg * v) * k * 0.8f; nb = tb * v + (1 - tb * v) * k * 0.8f;
             if (dark) { nr *= 0.85f; ng *= 0.85f; nb *= 0.85f; }
         }
+    escrever:
         p[0] = (BYTE)std::lround(std::clamp(nb, 0.f, 1.f) * na * 255);
         p[1] = (BYTE)std::lround(std::clamp(ng, 0.f, 1.f) * na * 255);
         p[2] = (BYTE)std::lround(std::clamp(nr, 0.f, 1.f) * na * 255);
@@ -906,6 +957,11 @@ std::wstring ui::PackIcon(const std::wstring& name) {
     if (liquid::Leopard()) {  // Leopard: os ícones do 10.5 (icones\leopard, tools\icones-leopard.py) vencem até o extra
         std::wstring g = root + L"\\leopard\\" + name + L".png";  // (lá estão as versões Aqua dos ícones do extra)
         if (GetFileAttributesW(g.c_str()) != INVALID_FILE_ATTRIBUTES) return g;
+    }
+    // extra\<nome>.<estilo>.png: o desenho do Mac para aquele estilo (a Lixeira escura do Dock no Escuro do macOS 27)
+    if (std::wstring st = IconStyle(); st != L"padrao") {
+        std::wstring s = root + L"\\extra\\" + name + L"." + st + L".png";
+        if (GetFileAttributesW(s.c_str()) != INVALID_FILE_ATTRIBUTES) return s;
     }
     std::wstring extra = root + L"\\extra\\" + name + L".png";  // escolhidos pelo usuário vencem
     if (GetFileAttributesW(extra.c_str()) != INVALID_FILE_ATTRIBUTES) return extra;

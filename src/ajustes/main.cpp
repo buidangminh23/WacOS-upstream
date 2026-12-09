@@ -312,8 +312,40 @@ void aj::Text(Ctx& c, const std::wstring& s, D2D1_RECT_F r, IDWriteTextFormat* t
     c.dc->DrawTextW(t.c_str(), (UINT32)t.size(), tf, r, c.br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
+// Ícones do Ajustes do macOS 27 no estilo Escuro, quando instalados (icones\ajustes-mac\<id>.png, 128 px, o quadrado
+// ocupa 116 px a partir de 6,7): os mesmos desenhos do Mac, em vez de símbolos parecidos. Nome = id da barra lateral
+// ou "sym-<símbolo>" para as linhas das páginas. Sem o arquivo, desenha como antes.
+bool EscuroAtivo() {
+    if (!g_tahoe || aj::Setting(L"estilo_icones", L"padrao") != L"escuro") return false;
+    return aj::Setting(L"estilo_escuro_auto", L"0") != L"1" || g_dark;
+}
+std::wstring MacIconPath(const std::wstring& name) {
+    static std::wstring dir;
+    static std::map<std::wstring, bool> exists;
+    if (dir.empty()) {
+        wchar_t exe[MAX_PATH] = {}; GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring p = exe; p = p.substr(0, p.find_last_of(L'\\')); p = p.substr(0, p.find_last_of(L'\\'));
+        dir = p + L"\\icones\\ajustes-mac\\";
+    }
+    std::wstring f = dir + name + L".png";
+    auto it = exists.find(f);
+    if (it == exists.end()) it = exists.emplace(f, GetFileAttributesW(f.c_str()) != INVALID_FILE_ATTRIBUTES).first;
+    return it->second ? f : std::wstring();
+}
+bool DrawMacIcon(aj::Ctx& c, D2D1_RECT_F r, const std::wstring& name) {
+    if (name.empty() || !EscuroAtivo()) return false;
+    std::wstring f = MacIconPath(name);
+    if (f.empty()) return false;
+    ID2D1Bitmap* b = aj::BitmapFromFile(f, 128);
+    if (!b) return true;  // carregando: o quadro seguinte desenha
+    float w = r.right - r.left, s = w / 116.f;
+    c.dc->DrawBitmap(b, D2D1::RectF(r.left - 6 * s, r.top - 7 * s, r.left + 122 * s, r.top + 121 * s), 1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+    return true;
+}
+
 void aj::Tile(Ctx& c, D2D1_RECT_F r, wchar_t glyph, UINT32 color, const std::wstring& symbol) {
     float w = r.right - r.left;
+    if (!symbol.empty() && DrawMacIcon(c, r, L"sym-" + symbol)) return;
     // Tahoe: os ícones seguem Aparência > Estilo de ícones e widgets, como no Ajustes do macOS 26 — Escuro (quadrado
     // grafite com o símbolo na cor dele), Transparente (vidro claro, símbolo claro) e Tingido (vidro na cor de destaque)
     std::wstring est = g_tahoe ? aj::Setting(L"estilo_icones", L"padrao") : L"padrao";
@@ -322,10 +354,34 @@ void aj::Tile(Ctx& c, D2D1_RECT_F r, wchar_t glyph, UINT32 color, const std::wst
         auto rr = D2D1::RoundedRect(r, w * 0.24f, w * 0.24f);
         D2D1_COLOR_F ink = D2D1::ColorF(1, 1, 1, 1);
         if (est == L"escuro") {
-            c.br->SetColor(D2D1::ColorF(0.17f, 0.17f, 0.18f, 1));
-            c.dc->FillRoundedRectangle(rr, c.br);
+            // macOS 27 medido (2x): quadrado grafite em degradê 31 -> 16 com um fio claro (57) no alto, que destaca o
+            // ícone da barra lateral (49,43,40); símbolos de cor escura (Mesa e Dock, Aparência) ficam brancos (238)
+            ID2D1GradientStopCollection* dst = nullptr;
+            D2D1_GRADIENT_STOP dgs[2] = { { 0, D2D1::ColorF(31 / 255.f, 31 / 255.f, 30 / 255.f, 1) }, { 1, D2D1::ColorF(16 / 255.f, 16 / 255.f, 15 / 255.f, 1) } };
+            c.dc->CreateGradientStopCollection(dgs, 2, &dst);
+            ID2D1LinearGradientBrush* dlg = nullptr;
+            if (dst) c.dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({ 0, r.top }, { 0, r.bottom }), dst, &dlg);
+            if (dlg) c.dc->FillRoundedRectangle(rr, dlg); else { c.br->SetColor(D2D1::ColorF(0.09f, 0.09f, 0.09f, 1)); c.dc->FillRoundedRectangle(rr, c.br); }
+            if (dlg) dlg->Release();
+            if (dst) dst->Release();
+            c.dc->PushAxisAlignedClip(D2D1::RectF(r.left, r.top, r.right, r.top + w * 0.5f), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            c.br->SetColor(D2D1::ColorF(1, 1, 1, 0.16f));
+            c.dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f), w * 0.24f, w * 0.24f), c.br, 1);
+            c.dc->PopAxisAlignedClip();
             ink = Rgb(color);
-            ink.r = std::min(1.f, ink.r * 1.15f + 0.08f); ink.g = std::min(1.f, ink.g * 1.15f + 0.08f); ink.b = std::min(1.f, ink.b * 1.15f + 0.08f);
+            // cor do símbolo no Escuro, medida no Ajustes do macOS 27.3 (09/12/2026): não é a cor do sistema clareada,
+            // é um tom próprio de cada cor (o azul do Wi‑Fi é 62,141,239; o verde da Bateria 101,201,101)
+            static const std::pair<UINT32, UINT32> mac27[] = {
+                { 0x0A84FF, 0x3E8DEF }, { 0x34C759, 0x65C965 }, { 0x8E8E93, 0x9A9A9F }, { 0xFF3B30, 0xE4504B },
+                { 0xFF2D55, 0xE34860 }, { 0x5856D6, 0x6C78EE }, { 0x32ADE6, 0x6CCFEF }, { 0x30B0C7, 0x6CCFEF },
+                { 0xAF52DE, 0xB26FEA }, { 0xFF9500, 0xEE9A3C } };
+            float lum = 0.2126f * ink.r + 0.7152f * ink.g + 0.0722f * ink.b;
+            bool known = false;
+            for (auto& [from, to] : mac27) if (color == from) { ink = Rgb(to); known = true; break; }
+            if (!known) {
+                if (lum < 0.25f) ink = D2D1::ColorF(241 / 255.f, 241 / 255.f, 241 / 255.f, 1);
+                else { ink.r = ink.r * 0.85f + 0.08f; ink.g = ink.g * 0.85f + 0.08f; ink.b = ink.b * 0.85f + 0.08f; }
+            }
         } else {
             D2D1_COLOR_F acc = aj::Accent();
             if (est == L"tingido") c.br->SetColor(D2D1::ColorF(acc.r, acc.g, acc.b, c.dark ? 0.62f : 0.72f));
@@ -336,6 +392,17 @@ void aj::Tile(Ctx& c, D2D1_RECT_F r, wchar_t glyph, UINT32 color, const std::wst
         }
         float m = w * 0.19f;
         c.br->SetColor(ink);
+        if (est == L"escuro" && symbol == L"apple.intelligence") {  // macOS 27: o anel da Siri continua colorido no Escuro
+            D2D1_GRADIENT_STOP ai[5] = { { 0, D2D1::ColorF(1.f, 0.78f, 0.25f) }, { 0.3f, D2D1::ColorF(1.f, 0.50f, 0.20f) }, { 0.55f, D2D1::ColorF(1.f, 0.30f, 0.50f) },
+                                         { 0.78f, D2D1::ColorF(0.70f, 0.38f, 1.f) }, { 1, D2D1::ColorF(0.22f, 0.52f, 1.f) } };
+            ID2D1GradientStopCollection* gst = nullptr; ID2D1LinearGradientBrush* gb = nullptr;
+            c.dc->CreateGradientStopCollection(ai, 5, &gst);
+            if (gst) c.dc->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({ r.left, r.top }, { r.right, r.bottom }), gst, &gb);
+            bool ok = gb && simbolo::Draw(c.dc, symbol, D2D1::RectF(r.left + m, r.top + m, r.right - m, r.bottom - m), gb);
+            if (gb) gb->Release();
+            if (gst) gst->Release();
+            if (ok) return;
+        }
         if (!symbol.empty() && simbolo::Draw(c.dc, symbol, D2D1::RectF(r.left + m, r.top + m, r.right - m, r.bottom - m), c.br)) return;
         if (glyph == 1) {
             D2D1_POINT_2F mm{ (r.left + r.right) / 2, (r.top + r.bottom) / 2 };
@@ -571,7 +638,12 @@ Pal Colors() {  // Tahoe: o fundo da janela leva 10 % da cor do papel de parede 
         p.content = g_dark ? D2D1::ColorF(29 / 255.f, 28 / 255.f, 29 / 255.f, 1) : D2D1::ColorF(1, 1, 1, 1);
         p.group = g_dark ? D2D1::ColorF(1, 1, 1, 0.088f) : D2D1::ColorF(0, 0, 0, 0.031f);
         p.divider = g_dark ? D2D1::ColorF(0, 0, 0, 0.5f) : D2D1::ColorF(0, 0, 0, 0.06f);
-        if (g_winActive) p.sideSel = aj::Accent();
+        if (g_winActive) {
+            p.sideSel = aj::Accent();
+            // macOS 27 escuro medido (09/12/2026): a seleção azul é (52,120,246), não o (0,122,255) do claro
+            if (g_dark && p.sideSel.r < 0.05f && p.sideSel.g > 0.45f && p.sideSel.g < 0.5f && p.sideSel.b > 0.97f)
+                p.sideSel = D2D1::ColorF(52 / 255.f, 120 / 255.f, 246 / 255.f, 1);
+        }
         return p;
     }
     if (g_tahoe) p.content = tahoe::Tint(p.content);
@@ -1242,7 +1314,8 @@ void DrawSidebar(aj::Ctx& c, const Pal& pal, float H) {
         g_tileBare = true;
         {   // centrado na linha (28 no Sequoia, 32 no Tahoe: o ícone ficava 2 px acima do nome, issue #259)
             float ty = y + (SIDE_ROW - 20) / 2;
-            aj::Tile(c, D2D1::RectF(14, ty, 34, ty + 20), it.glyph, it.color, SymbolFor(it.name));
+            D2D1_RECT_F tr = D2D1::RectF(14, ty, 34, ty + 20);
+            if (!DrawMacIcon(c, tr, it.id)) aj::Tile(c, tr, it.glyph, it.color, SymbolFor(it.name));
         }
         g_tileBare = false;
         aj::Text(c, it.name, D2D1::RectF(42, y, SIDE_W - 14, y + SIDE_ROW), g_tfSide, sel ? pal.sideSelText : pal.text);

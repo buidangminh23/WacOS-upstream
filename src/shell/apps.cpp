@@ -651,6 +651,13 @@ void apps::Renomear(const std::wstring& name, const std::wstring& exe) {
 std::wstring apps::CustomIcon(const std::wstring& name, const std::wstring& exe) {
     std::wstring dir = CustomIconDir();
     if (dir.empty()) return L"";
+    // <nome>.<estilo>.png (ex.: chrome.escuro.png): o ícone já desenhado para aquele estilo, como os do Dock do Mac no
+    // Escuro; vale antes do <nome>.png e vai sem o filtro do estilo (IsStyledCustomIcon)
+    if (std::wstring st = ui::IconStyle(); st != L"padrao")
+        for (auto& k : CustomKeys(name, exe)) {
+            std::wstring f = dir + k + L"." + st + L".png";
+            if (GetFileAttributesW(f.c_str()) != INVALID_FILE_ATTRIBUTES) return f;
+        }
     for (auto& k : CustomKeys(name, exe)) {
         std::wstring f = dir + k + L".png";
         if (GetFileAttributesW(f.c_str()) != INVALID_FILE_ATTRIBUTES) return f;
