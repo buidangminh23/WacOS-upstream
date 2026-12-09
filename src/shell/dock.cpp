@@ -178,6 +178,7 @@ bool SlotSettled(const Item& it) { return !it.leaving && SlotFactor(it) >= 0.999
 const UINT WM_DOCKFRAME = WM_APP + 40;
 const UINT_PTR TIMER_DISPLAYS = 7102;
 const UINT_PTR TIMER_HIDECHECK = 7101;  // ocultação parada: olha o mouse e as janelas sem redesenhar
+const UINT_PTR TIMER_KEEPTOP = 7103;   // ampliação com o mouse parado: outra janela "sempre por cima" (a do Claude) voltava para cima dos ícones ampliados
 IDWriteTextFormat* g_tfLabel;
 bool g_trashFull = false;
 
@@ -2116,7 +2117,7 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         bool entering = View().mouseX < 0;
         View().mouseX = View().lastMouseX = x;
-        if (entering && g_magnify) RaiseLayers();
+        if (entering && g_magnify) { RaiseLayers(); SetTimer(h, TIMER_KEEPTOP, 150, nullptr); }
         if (Animating()) ui::FrameClock(View().icons, WM_DOCKFRAME, true);
         int hv = HitTest(x, y);
         if (hv != View().hover || g_magnify) { View().hover = hv; Paint(); }
@@ -2218,6 +2219,11 @@ LRESULT CALLBACK IconsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_DOCKSTACK: Paint(); return 0;
     case WM_TIMER:
         if (w == TIMER_DISPLAYS) { SyncDisplays(); return 0; }
+        if (w == TIMER_KEEPTOP) {
+            if (!g_magnify || View().mouseX < 0) KillTimer(h, TIMER_KEEPTOP);
+            else KeepMagnifiedOnTop();
+            return 0;
+        }
         if (w == TIMER_HIDECHECK) {
             if (!g_autohide) { KillTimer(h, TIMER_HIDECHECK); return 0; }
             if (WantHidden() != View().hidden) { KillTimer(h, TIMER_HIDECHECK); ui::FrameClock(View().icons, WM_DOCKFRAME, true); }

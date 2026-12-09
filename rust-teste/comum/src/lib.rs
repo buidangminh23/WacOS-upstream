@@ -13,6 +13,7 @@ pub mod edicao;
 pub mod ajustes;
 pub mod ampliacao;
 pub mod barravideo;
+pub mod btaudio;
 pub mod campo;
 pub mod app2d;
 pub mod barramac;
@@ -22,6 +23,7 @@ pub mod cjk;
 pub mod ctxmenu;
 pub mod modernos; // comandos do menu moderno do Windows 11 (issue #559)
 pub mod gpu;
+pub mod icones_online;
 pub mod idioma;
 pub mod leopard;
 pub mod nomes;
@@ -34,6 +36,7 @@ pub mod siri;
 pub mod whisper;
 pub mod squircle;
 pub mod tahoe;
+pub mod tema;
 pub mod temperatura;
 pub mod url_busca; // URLs que o Shell aceita buscar (fontes da Ilha)
 pub mod util;
