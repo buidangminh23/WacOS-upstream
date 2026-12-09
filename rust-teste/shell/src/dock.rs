@@ -1104,7 +1104,8 @@ fn pack_bitmap(rt: &ID2D1RenderTarget, name: &str) -> Option<ID2D1Bitmap> {
     let keep = name.starts_with("folder") || name.starts_with("trash");
     let gray = keep && ui::icon_style() == "transparente" && ui::dark();
     let st = if keep { "padrao".to_string() } else { ui::icon_style() };
-    let key = format!("pack:{}:{name}", if keep { st.clone() + if gray { "/cinza" } else { "" } } else { ui::icon_style_key() });
+    // a Lixeira escura (icones/extra/trash*.escuro.png) muda com o estilo: a chave leva o estilo também
+    let key = format!("pack:{}:{}:{name}", if keep { st.clone() + if gray { "/cinza" } else { "" } } else { ui::icon_style_key() }, ui::icon_style());
     if let Some(b) = d().bmps.get(&key) {
         return b.clone();
     }
@@ -1316,7 +1317,7 @@ fn fundo_da_cela(w: u32, h: u32, dark: bool) -> Vec<u8> {
                 continue;
             }
             let t = py / hh;
-            let c = if dark { 0.30 - 0.08 * t } else { 0.96 - 0.10 * t };
+            let c = if dark { 0.122 - 0.055 * t } else { 0.96 - 0.10 * t }; // escuro: Dock do macOS 27 medido (09/12/2026), 31 no alto e 17 embaixo
             let o = ((y * w + x) * 4) as usize;
             let v = (c * 255.0 * cov).round() as u8;
             out[o] = v;
@@ -1405,6 +1406,10 @@ fn icon_exe(a: &App) -> String {
         a.exe.clone()
     }
 }
+/// <nome>.<estilo>.png (apps::custom_icon): já vem desenhado para o estilo, sem o filtro
+fn styled_custom(f: &str, st: &str) -> bool {
+    f.to_lowercase().ends_with(&format!(".{st}.png"))
+}
 fn custom_icon_path(a: &App) -> String {
     apps::custom_icon(&icon_name(a), &icon_exe(a))
 }
@@ -1430,7 +1435,7 @@ fn fixo_proprio(rt: &ID2D1RenderTarget, nome: &str) -> Option<ID2D1Bitmap> {
     d().custom_icon.insert(ck, img.is_some());
     let mut img = img?;
     let st = ui::icon_style();
-    if st != "padrao" {
+    if st != "padrao" && !styled_custom(&f, &st) {
         ui::style_icon(img.w, img.h, &mut img.px, &st);
     }
     let b = ui::bitmap(rt, img.w, img.h, &img.px);
@@ -1449,7 +1454,7 @@ fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
         d().custom_icon.insert(a.id.clone(), img.is_some());
         if let Some(mut img) = img {
             let st = ui::icon_style();
-            if st != "padrao" {
+            if st != "padrao" && !styled_custom(&f, &st) {
                 ui::style_icon(img.w, img.h, &mut img.px, &st);
             }
             let b = ui::bitmap(rt, img.w, img.h, &img.px);

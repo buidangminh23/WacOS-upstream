@@ -2247,6 +2247,13 @@ pub fn pack_icon(name: &str) -> String {
             return p;
         }
     }
+    // icones/extra/<nome>.<estilo>.png (ex.: a Lixeira escura do Mac no estilo Escuro) antes do <nome>.png
+    let st = icon_style();
+    if st != "padrao" {
+        if let Some(p) = ex(root.join("extra").join(format!("{name}.{st}.png"))) {
+            return p;
+        }
+    }
     if let Some(p) = ex(root.join("extra").join(&file)) {
         return p; // escolhidos pelo usuário vencem
     }
