@@ -3571,8 +3571,12 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 return LRESULT(0);
             }
+            let entrando = st.mouse_x < 0.0;
             st.mouse_x = x;
             st.last_mouse_x = x;
+            if entrando {
+                mantem_ampliacao_por_cima();
+            }
             // o ponteiro pode sair sem WM_MOUSELEAVE (depois do clique com captura, ou o Dock descendo por baixo dele
             // quando um app abre e ele se esconde): a ampliação ficava enorme. Uma olhada a cada 150 ms resolve
             SetTimer(h, TIMER_SAIDA, 150, None);
@@ -3751,6 +3755,8 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 st.hover = -1;
                 ui::frame_clock(st.icons, WM_DOCKFRAME, true);
                 paint();
+            } else {
+                mantem_ampliacao_por_cima(); // o mouse parado no Dock: a outra janela pode ter voltado para cima
             }
             return LRESULT(0);
         }
@@ -4429,6 +4435,42 @@ pub fn external_drop(p: POINT) -> Option<i32> {
         paint();
     }
     r
+}
+/// ampliação com o mouse no Dock: janela "sempre por cima" de outro programa (a do Claude, players) por cima da área
+/// do Dock cobria os ícones ampliados, que ficavam cortados na borda dela (10/12/2026). Como no C++ (KeepMagnifiedOnTop):
+/// só enquanto amplia e só se ela cruza a área do Dock; menus e dicas não contam
+fn mantem_ampliacao_por_cima() {
+    let st = d();
+    if !st.magnify || st.mouse_x < 0.0 || st.fullscreen || st.icons.0.is_null() || st.win.right <= st.win.left || st.win.bottom <= st.win.top {
+        return;
+    }
+    unsafe {
+        let mut strip = RECT::default();
+        if GetWindowRect(st.icons, &mut strip).is_err() {
+            return;
+        }
+        let area = RECT { left: st.win.left + strip.left, top: st.win.top + strip.top, right: st.win.right + strip.left, bottom: st.win.bottom + strip.top };
+        let mut w = GetWindow(st.icons, GW_HWNDPREV).unwrap_or_default();
+        while !w.0.is_null() {
+            let next = GetWindow(w, GW_HWNDPREV).unwrap_or_default();
+            if !shell::nossa(w) && IsWindowVisible(w).as_bool() && GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
+                let mut cloak = 0u32;
+                let _ = DwmGetWindowAttribute(w, DWMWA_CLOAKED, &mut cloak as *mut _ as *mut c_void, 4);
+                let (mut r, mut x) = (RECT::default(), RECT::default());
+                let cls = shell::class_name(w);
+                if cloak == 0 && cls != "#32768" && cls != "tooltips_class32" && GetWindowRect(w, &mut r).is_ok() && IntersectRect(&mut x, &area, &r).as_bool() {
+                    let _ = SetWindowPos(st.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    let _ = SetWindowPos(st.icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    if !st.thumb_wnd.0.is_null() {
+                        let _ = SetWindowPos(st.thumb_wnd, st.icons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                    menus_por_cima();
+                    return;
+                }
+            }
+            w = next;
+        }
+    }
 }
 /// por cima de janelas de tela inteira nossas (Launchpad)
 pub fn raise() {
