@@ -185,6 +185,79 @@ static std::wstring ExeName(const std::wstring& exe) {
     return f;
 }
 
+static void AvisarIconeMudou();
+// Apps em Python/Node/Java (pythonw.exe -m iphone_mirror): o .exe é do interpretador e o Dock dizia "Python". O nome
+// vem do atalho do Menu Iniciar cujo destino e argumentos aparecem na linha de comando do processo da janela, e o
+// ícone próprio (icones-dock\<nome>.png) passa a valer só para aquele app (10/12/2026, iPhone Mirror)
+static bool IsScriptHost(const std::wstring& exe) {
+    std::wstring f = exe.substr(exe.find_last_of(L"\\/") + 1);
+    for (const wchar_t* h : { L"python.exe", L"pythonw.exe", L"node.exe", L"java.exe", L"javaw.exe" }) if (!_wcsicmp(f.c_str(), h)) return true;
+    return false;
+}
+static std::wstring CommandLineOf(HWND window) {
+    DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
+    HANDLE h = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+    if (!h) return L"";
+    using NtQ = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    static NtQ q = (NtQ)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    std::wstring out;
+    if (q) {
+        std::vector<BYTE> buf(8192);
+        ULONG len = 0;
+        if (q(h, 60 /* ProcessCommandLineInformation */, buf.data(), (ULONG)buf.size(), &len) >= 0) {
+            struct US { USHORT Length, MaximumLength; PWSTR Buffer; } *u = (US*)buf.data();
+            if (u->Buffer && u->Length) out.assign(u->Buffer, u->Length / sizeof(wchar_t));
+        }
+    }
+    CloseHandle(h);
+    return out;
+}
+static std::wstring ShortcutNameForCommand(const std::wstring& cmd) {
+    struct Lnk { std::wstring name, target, args; };
+    static std::mutex mx;
+    static std::vector<Lnk> lnks;
+    static bool loaded = false;
+    std::lock_guard<std::mutex> lk(mx);
+    if (!loaded) {
+        loaded = true;
+        for (REFKNOWNFOLDERID f : { FOLDERID_Programs, FOLDERID_CommonPrograms }) {
+            PWSTR root = nullptr;
+            if (FAILED(SHGetKnownFolderPath(f, 0, nullptr, &root))) continue;
+            std::vector<std::wstring> dirs{ root };
+            CoTaskMemFree(root);
+            while (!dirs.empty()) {
+                std::wstring d = dirs.back(); dirs.pop_back();
+                WIN32_FIND_DATAW fd;
+                HANDLE fh = FindFirstFileW((d + L"\\*").c_str(), &fd);
+                if (fh == INVALID_HANDLE_VALUE) continue;
+                do {
+                    std::wstring n = fd.cFileName;
+                    if (n == L"." || n == L"..") continue;
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { dirs.push_back(d + L"\\" + n); continue; }
+                    if (n.size() < 5 || _wcsicmp(n.c_str() + n.size() - 4, L".lnk")) continue;
+                    IShellLinkW* sl = nullptr;
+                    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) continue;
+                    IPersistFile* pf = nullptr;
+                    if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf)))) {
+                        if (SUCCEEDED(pf->Load((d + L"\\" + n).c_str(), STGM_READ))) {
+                            wchar_t t[MAX_PATH] = {}, a[1024] = {};
+                            sl->GetPath(t, MAX_PATH, nullptr, SLGP_RAWPATH);
+                            sl->GetArguments(a, 1024);
+                            if (t[0] && IsScriptHost(t) && a[0]) lnks.push_back({ n.substr(0, n.size() - 4), Lower(std::wstring(t)), Lower(std::wstring(a)) });
+                        }
+                        pf->Release();
+                    }
+                    sl->Release();
+                } while (FindNextFileW(fh, &fd));
+                FindClose(fh);
+            }
+        }
+    }
+    std::wstring c = Lower(cmd);
+    for (auto& l : lnks) if (c.find(l.target) != std::wstring::npos && c.find(l.args) != std::wstring::npos) return l.name;
+    return L"";
+}
+
 static std::wstring DisplayNameOf(const std::wstring& parsing) {
     IShellItem* si = nullptr;
     std::wstring out;
@@ -521,12 +594,15 @@ bool apps::Refresh() {
                     else n.clear();
                 }
             }
+            bool script = !pacote && IsScriptHost(launch);
+            if (n.empty() && script) n = ShortcutNameForCommand(CommandLineOf(window));
             if (n.empty()) n = pacote ? DisplayNameOf(launch) : ExeName(launch);
             if (n.empty()) n = ExeName(exe);
             if (SUCCEEDED(ci)) CoUninitialize();
             if (n.empty() || n == provisorio) return;
-            shell::NaInterface([id, n, provisorio] {
+            shell::NaInterface([id, n, provisorio, script] {
                 for (auto& a : apps::list) if (a.id == id && a.name == provisorio) { a.name = n; if (a.pinned) Save(); dock::Update(); break; }
+                if (script) AvisarIconeMudou();  // o ícone próprio é procurado pelo nome, que só agora ficou certo
             });
         }).detach();
         list.push_back(x);

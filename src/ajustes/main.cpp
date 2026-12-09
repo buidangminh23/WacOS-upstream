@@ -336,7 +336,9 @@ bool DrawMacIcon(aj::Ctx& c, D2D1_RECT_F r, const std::wstring& name) {
     if (name.empty() || !EscuroAtivo()) return false;
     std::wstring f = MacIconPath(name);
     if (f.empty()) return false;
-    ID2D1Bitmap* b = aj::BitmapFromFile(f, 128);
+    // acima de 512 = sem a miniatura do cache do Windows (que devolvia o PNG antigo depois de trocado); o arquivo é de
+    // 128 px e não é ampliado
+    ID2D1Bitmap* b = aj::BitmapFromFile(f, 600);
     if (!b) return true;  // carregando: o quadro seguinte desenha
     float w = r.right - r.left, s = w / 116.f;
     c.dc->DrawBitmap(b, D2D1::RectF(r.left - 6 * s, r.top - 7 * s, r.left + 122 * s, r.top + 121 * s), 1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
@@ -354,8 +356,8 @@ void aj::Tile(Ctx& c, D2D1_RECT_F r, wchar_t glyph, UINT32 color, const std::wst
         auto rr = D2D1::RoundedRect(r, w * 0.24f, w * 0.24f);
         D2D1_COLOR_F ink = D2D1::ColorF(1, 1, 1, 1);
         if (est == L"escuro") {
-            // macOS 27 medido (2x): quadrado grafite em degradê 31 -> 16 com um fio claro (57) no alto, que destaca o
-            // ícone da barra lateral (49,43,40); símbolos de cor escura (Mesa e Dock, Aparência) ficam brancos (238)
+            // macOS 27 medido (2x): quadrado grafite em degradê 31 -> 16, sem contorno (o usuário pediu tirar o fio claro,
+            // 10/12/2026); símbolos de cor escura (Mesa e Dock, Aparência) ficam brancos
             ID2D1GradientStopCollection* dst = nullptr;
             D2D1_GRADIENT_STOP dgs[2] = { { 0, D2D1::ColorF(31 / 255.f, 31 / 255.f, 30 / 255.f, 1) }, { 1, D2D1::ColorF(16 / 255.f, 16 / 255.f, 15 / 255.f, 1) } };
             c.dc->CreateGradientStopCollection(dgs, 2, &dst);
@@ -364,10 +366,6 @@ void aj::Tile(Ctx& c, D2D1_RECT_F r, wchar_t glyph, UINT32 color, const std::wst
             if (dlg) c.dc->FillRoundedRectangle(rr, dlg); else { c.br->SetColor(D2D1::ColorF(0.09f, 0.09f, 0.09f, 1)); c.dc->FillRoundedRectangle(rr, c.br); }
             if (dlg) dlg->Release();
             if (dst) dst->Release();
-            c.dc->PushAxisAlignedClip(D2D1::RectF(r.left, r.top, r.right, r.top + w * 0.5f), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            c.br->SetColor(D2D1::ColorF(1, 1, 1, 0.16f));
-            c.dc->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f), w * 0.24f, w * 0.24f), c.br, 1);
-            c.dc->PopAxisAlignedClip();
             ink = Rgb(color);
             // cor do símbolo no Escuro, medida no Ajustes do macOS 27.3 (09/12/2026): não é a cor do sistema clareada,
             // é um tom próprio de cada cor (o azul do Wi‑Fi é 62,141,239; o verde da Bateria 101,201,101)
