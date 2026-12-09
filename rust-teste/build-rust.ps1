@@ -19,7 +19,10 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 # genérico, o nome da conta do Windows não vai no pacote (o tools\empacotar.ps1 recusa o pacote se achar)
 # +crt-static: o runtime do Visual C++ (VCRUNTIME140.dll) vai dentro de cada .exe/.dll; num Windows recém-formatado,
 # sem o Visual C++ Redistributable, nem o instalador abria. (O UCRT, api-ms-win-crt-*, já vem no Windows 10/11.)
-$env:RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=C:\Users\user -C target-feature=+crt-static"
+# CARGO_ENCODED_RUSTFLAGS (separador 0x1F): com espaço no nome da conta (C:\Users\Minh Spark) o RUSTFLAGS partia o
+# --remap-path-prefix em dois e o rustc recusava
+Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+$env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$($env:USERPROFILE)=C:\Users\user", '-C', 'target-feature=+crt-static') -join [char]0x1F
 if ($Unica) { $env:WACOS_EDICAO_UNICA = '1'; $env:CARGO_TARGET_DIR = $tgt }
 else { Remove-Item Env:WACOS_EDICAO_UNICA -ErrorAction SilentlyContinue; Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue }
 
