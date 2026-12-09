@@ -67,4 +67,5 @@ shairplay, WebDriverAgent and pymobiledevice3 are in `iphone-mirror/README.md`.
 Changes made for WacOS: `install.bat` accepts `--wacos` (creates only a Start menu shortcut named
 "iPhone Mirroring" and starts the app when done); `iphone_mirror/ui.py` draws the waiting-screen
 address line and Wi-Fi hint as two wrapped lines inside the rounded corners, and its hover bar uses
-macOS-style traffic lights with Home Screen and App Switcher buttons. Nothing else was modified.
+macOS-style traffic lights with Home Screen and App Switcher buttons; the waiting screen uses a
+neutral macOS-style background, a mirroring glyph and a spinner while connecting. Nothing else was modified.

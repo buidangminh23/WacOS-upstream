@@ -302,6 +302,7 @@ class PhoneWindow(QWidget):
         elif event == "error":
             self.state = "error"
             self.info = dict(self.info, message=info.get("message", ""))
+        self._update_anim()
         self.update()
 
     def on_control(self, state, message):
@@ -373,7 +374,7 @@ class PhoneWindow(QWidget):
             if self.state == "paused":
                 p.setBrush(QColor(0, 0, 0, 150))
                 p.drawRoundedRect(rect, r, r)
-                self._center_text(p, rect, "iPhone is locked", "Unlock your iPhone to continue")
+                self._center_text(p, rect, "iPhone Is Locked", "Unlock your iPhone to continue.")
         else:
             self._paint_placeholder(p, rect, r)
 
@@ -391,17 +392,11 @@ class PhoneWindow(QWidget):
         p.end()
 
     def _paint_placeholder(self, p, rect, r):
-        g = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        g.setColorAt(0.0, QColor("#2b1d3f"))
-        g.setColorAt(0.55, QColor("#16131f"))
-        g.setColorAt(1.0, QColor("#0b0b10"))
+        g = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        g.setColorAt(0.0, QColor("#1c1c1e"))
+        g.setColorAt(1.0, QColor("#111113"))
         p.setPen(Qt.NoPen)
         p.setBrush(g)
-        p.drawRoundedRect(rect, r, r)
-        glow = QRadialGradient(rect.center() + QPointF(0, -rect.height() * 0.12), rect.width() * 0.6)
-        glow.setColorAt(0, QColor(140, 110, 255, 70))
-        glow.setColorAt(1, QColor(140, 110, 255, 0))
-        p.setBrush(glow)
         p.drawRoundedRect(rect, r, r)
 
         # dynamic island
@@ -409,12 +404,12 @@ class PhoneWindow(QWidget):
         p.setBrush(QColor("#000000"))
         p.drawRoundedRect(QRectF(rect.center().x() - iw / 2, rect.y() + rect.width() * 0.035, iw, ih), ih / 2, ih / 2)
 
-        self._paint_airplay_glyph(p, rect)
+        self._paint_mirroring_glyph(p, rect)
         name = self.info.get("name") or self.settings["name"]
         if self.state == "starting":
-            title, sub = "Starting...", "Preparing the AirPlay receiver"
+            title, sub = "Starting iPhone Mirroring…", "Preparing the AirPlay receiver"
         elif self.state == "connecting":
-            title, sub = "Connecting...", f"{self.client or 'iPhone'} is starting Screen Mirroring"
+            title, sub = "Connecting to iPhone…", f"{self.client or 'iPhone'} is starting Screen Mirroring"
         elif self.state == "decrypt_error":
             title = "Could not decrypt the video"
             sub = (
@@ -424,9 +419,12 @@ class PhoneWindow(QWidget):
         elif self.state == "error":
             title, sub = "Error", self.info.get("message", "")
         else:
-            title = "Waiting for iPhone"
-            sub = f'On your iPhone open Control Center > Screen Mirroring and choose "{name}"'
-        self._center_text(p, rect, title, sub)
+            title = "iPhone Mirroring"
+            sub = f'On your iPhone, open Control Center, tap Screen Mirroring and choose “{name}”.'
+        text_bottom = self._center_text(p, rect, title, sub)
+        if self.state in ("starting", "connecting"):
+            radius = rect.width() * 0.035
+            self._paint_spinner(p, QPointF(rect.center().x(), text_bottom + 24 + radius), radius)
 
         addrs = self.info.get("addresses") or []
         if addrs:
@@ -448,6 +446,42 @@ class PhoneWindow(QWidget):
         p.drawText(QRectF(rect.x() + side, primary_top, box_w, primary_h), flags, primary)
         p.setPen(QColor(255, 255, 255, 80))
         p.drawText(QRectF(rect.x() + side, hint_top, box_w, hint_h), flags, hint)
+
+    def _paint_mirroring_glyph(self, p, rect):
+        s = rect.width() * 0.26
+        cx, cy = rect.center().x(), rect.y() + rect.height() * 0.38
+        tile = QRectF(cx - s / 2, cy - s / 2, s, s)
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1))
+        p.setBrush(QColor("#0a0a0b"))
+        p.drawRoundedRect(tile, s * 0.225, s * 0.225)
+        pw, ph = s * 0.36, s * 0.55
+        back = QRectF(cx - pw * 0.78, cy - ph * 0.62, pw, ph)
+        bg = QLinearGradient(back.topLeft(), back.bottomLeft())
+        bg.setColorAt(0, QColor("#4f8ef7"))
+        bg.setColorAt(1, QColor("#2a63d8"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(bg)
+        p.drawRoundedRect(back, pw * 0.2, pw * 0.2)
+        front = QRectF(cx - pw * 0.22, cy - ph * 0.38, pw, ph)
+        fg = QLinearGradient(front.topLeft(), front.bottomLeft())
+        fg.setColorAt(0, QColor(170, 200, 245, 210))
+        fg.setColorAt(1, QColor(110, 125, 160, 220))
+        p.setPen(QPen(QColor(220, 232, 255, 120), 1))
+        p.setBrush(fg)
+        p.drawRoundedRect(front, pw * 0.2, pw * 0.2)
+        p.setPen(QPen(QColor(255, 255, 255, 170), max(1.2, s * 0.018), Qt.SolidLine, Qt.RoundCap))
+        y = front.bottom() - ph * 0.08
+        p.drawLine(QPointF(front.center().x() - pw * 0.2, y), QPointF(front.center().x() + pw * 0.2, y))
+
+    def _paint_spinner(self, p, c, radius):
+        spokes = 12
+        lead = int(time.monotonic() * spokes) % spokes
+        for i in range(spokes):
+            a = 2 * math.pi * i / spokes
+            age = (lead - i) % spokes
+            p.setPen(QPen(QColor(255, 255, 255, max(40, 230 - age * 18)), max(1.6, radius * 0.18), Qt.SolidLine, Qt.RoundCap))
+            dx, dy = math.sin(a), -math.cos(a)
+            p.drawLine(QPointF(c.x() + dx * radius * 0.5, c.y() + dy * radius * 0.5), QPointF(c.x() + dx * radius, c.y() + dy * radius))
 
     def _paint_airplay_glyph(self, p, rect):
         s = rect.width() * 0.2
@@ -474,12 +508,11 @@ class PhoneWindow(QWidget):
         p.drawText(QRectF(rect.x() + w * 0.08, y, w * 0.84, w * 0.12), Qt.AlignHCenter | Qt.AlignTop, title)
         sf = QFont("Segoe UI", max(9, int(w * 0.034)))
         p.setFont(sf)
-        p.setPen(QColor(255, 255, 255, 170))
-        p.drawText(
-            QRectF(rect.x() + w * 0.1, y + w * 0.12, w * 0.8, rect.height() * 0.3),
-            Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap,
-            sub,
-        )
+        p.setPen(QColor(152, 152, 157))
+        box = QRectF(rect.x() + w * 0.1, y + w * 0.12, w * 0.8, rect.height() * 0.3)
+        flags = Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap
+        p.drawText(box, flags, sub)
+        return p.boundingRect(box, flags, sub).bottom()
 
     def _paint_touches(self, p, rect, r):
         """Touch feedback: ripples for taps / long presses, fading lines for swipes."""
@@ -707,7 +740,8 @@ class PhoneWindow(QWidget):
 
     # ------------------------------------------------------------ animation
     def _needs_anim(self):
-        return bool(self._effects) or (self.hover and self.control_state == STARTING)
+        waiting = self.image is None and self.state in ("starting", "connecting")
+        return bool(self._effects) or waiting or (self.hover and self.control_state == STARTING)
 
     def _update_anim(self):
         if self._needs_anim() and not self._anim.isActive():
