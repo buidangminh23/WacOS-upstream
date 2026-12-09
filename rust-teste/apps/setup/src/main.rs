@@ -2279,7 +2279,7 @@ fn paint() {
             yy += 2.0;
             let cur = comum::idioma::current();
             let cw = (r_ - l - 12.0) / 2.0;
-            let linhas = comum::idioma::COUNT.div_ceil(2);
+            let linhas = comum::idioma::MENU_ORDER.len().div_ceil(2);
             for (n, &li) in comum::idioma::MENU_ORDER.iter().enumerate() {
                 let (col, row) = (n / linhas, n % linhas);
                 let x = l + col as f32 * (cw + 12.0);

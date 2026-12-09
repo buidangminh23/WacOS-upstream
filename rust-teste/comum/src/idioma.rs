@@ -50,18 +50,15 @@ pub const INFO: [Info; COUNT] = [
     // ar-EG: calendário gregoriano (o ar-SA do Windows usa o Hijri) e algarismos latinos, como o macOS em árabe
     Info { code: "ar", locale: "ar-EG", native: "العربية" },
 ];
-pub const MENU_ORDER: [usize; COUNT] = [EN, PT, ES, FR, DE, IT, PL, RU, TR, VI, AR, JA, KO, ZH];
+// 10/12/2026: só o inglês (o usuário tirou os outros idiomas); idioma= no ajustes.txt é ignorado
+pub const MENU_ORDER: &[usize] = &[EN];
 
 static LANG: Global<Option<usize>> = Global::new(None);
 static DICTS: Global<[Option<HashMap<&'static str, &'static str>>; COUNT]> =
     Global::new([None, None, None, None, None, None, None, None, None, None, None, None, None, None]);
 
-pub fn from_code(c: &str) -> usize {
-    let c = c.to_lowercase();
-    if c.len() < 2 {
-        return EN;
-    }
-    INFO.iter().position(|i| c.starts_with(i.code)).unwrap_or(EN)
+pub fn from_code(_c: &str) -> usize {
+    EN
 }
 
 fn read_file() -> usize {
@@ -90,8 +87,8 @@ pub fn pt() -> bool {
 pub fn rtl() -> bool {
     current() == AR
 }
-pub fn set(l: usize) {
-    *LANG.get() = Some(if l < COUNT { l } else { EN });
+pub fn set(_l: usize) {
+    *LANG.get() = Some(EN);
 }
 pub fn reload() {
     *LANG.get() = None;

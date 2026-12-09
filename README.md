@@ -31,7 +31,7 @@ and under 1% CPU on a 3440×1440 desktop.
 https://github.com/user-attachments/assets/02e58b90-9ccb-4b63-852a-8c0ebd2c3375
 
 **Contents:** [Screenshots](#screenshots) · [Features](#features) · [Siri with AI](#siri-with-ai) · [Install](#install) · [Is it safe?](#is-it-safe) ·
-[Roadmap](#roadmap) · [Support the project](#support-the-project) · [Build](#build) · [License](#license)
+[Roadmap](#roadmap) · [Support the project](#support-the-project) · [Build](#build)
 
 ## Screenshots
 
@@ -186,7 +186,7 @@ Gemini and Groq have free plans that are enough to get started.
    in the style of the macOS Installer.
 
 The release zip includes these fonts, sounds and cursors (they aren't in the repository, and `WacOSSetup.exe`
-doesn't download them). They belong to their owners and aren't covered by the WacOS license (see [License](#license)):
+doesn't download them). They belong to their owners and aren't covered by the WacOS license:
 
 - **SF Pro and SF Mono**, Apple's fonts (`fontes` folder; [Apple's license](https://developer.apple.com/fonts/) applies).
   Installing them is optional.
@@ -351,37 +351,3 @@ before the genie starts; the rest runs on the GPU in the Windows compositor.
 On laptops with two GPUs, set `WacOSShell.exe` to **High performance** in Windows Settings > System > Display >
 Graphics. If animations still stutter, System Settings > Appearance > Transparency & Effects > **Reduce transparency**
 turns off the Liquid Glass blur, the heaviest effect.
-
-## Contributing
-
-Pull requests are welcome, but the contributors list is kept for people who really build WacOS: you show up as a
-contributor once you have **at least 10 merged commits with meaningful changes** (features, bug fixes, ports). Small
-one-off changes (typos, a single string, a README tweak) may be merged into a commit of mine instead, without
-co-author credit. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## License
-
-**WacOS is source-available, not open source.** Copyright (c) 2026 renzyxx, all rights reserved.
-See [LICENSE](LICENSE) for the full terms.
-
-- ✅ You can read the code, build it and run WacOS on your own PCs for personal use, and send pull requests.
-- ❌ You can't copy the code (or parts of it) into another project, redistribute WacOS (re-uploads, mirrors,
-  repacks, modded builds) or use it commercially without written permission.
-
-Want to use something from WacOS in your own project, or port it? Open an issue and ask first.
-
-Apple's icons, fonts, sounds and wallpapers, and the third-party icon and cursor packs bundled in the release package,
-are not covered by the license: they belong to their owners and are included for personal use only. One Windhawk mod
-in `docs/windhawk/bloqueio-sequoia/` is derived from GPL-3.0 code and keeps that license.
-
-**Mac lock screen (experimental, `tools\authux`):** built on [AuthUX](https://github.com/world-windows-federation/AuthUX)
-by the World Windows Federation and its contributors (wiktorwiktor12, Amrsatrio, rounk-ctrl, AM_Erizur, aubymori,
-CatmanFan, LuisYeah1234-hub, Isabella Lulamoon, __haeppy), itself based on the
-[ConsoleLogon](https://github.com/world-windows-federation/ConsoleLogon) decompilation. It is a separate program under
-**GPL-3.0**, not covered by the WacOS license; its source code (with the Mac-style changes) is attached to each release
-that includes it. Thank you to everyone who made it possible.
-
-## Note
-
-Apple, macOS, Finder and related names and icons belong to Apple Inc. This is a personal, non-commercial project
-and is not affiliated with Apple. The bundled icons, fonts and sounds are for personal use only.

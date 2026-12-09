@@ -1038,7 +1038,7 @@ pub fn geral() -> Page {
         let cur = idioma::from_code(&setting("idioma", "en"));
         idioma::MENU_ORDER.iter().position(|&x| x == cur).unwrap_or(0) as i32
     }, |i| {
-        let l = idioma::MENU_ORDER[(i.max(0) as usize).min(idioma::COUNT - 1)];
+        let l = idioma::MENU_ORDER[(i.max(0) as usize).min(idioma::MENU_ORDER.len() - 1)];
         set_setting("idioma", idioma::INFO[l].code);
         idioma::set(l);
         let t = wz(&tr_pick("Ajustes do Sistema", "System Settings"));

@@ -100,6 +100,11 @@ fn main() {
 
     let mut gen = String::new();
     for l in LINGUAS {
+        // 10/12/2026: o WacOS só em inglês; os outros idiomas ficam com a tabela vazia (fora dos .exe)
+        if l != "en" {
+            writeln!(gen, "pub static T_{}: &[(&str, &str)] = &[];", l.to_uppercase()).unwrap();
+            continue;
+        }
         let p = raiz.join(format!("idioma_{l}.inc"));
         println!("cargo:rerun-if-changed={}", p.display());
         // idioma novo só no Rust (o árabe): sem o dicionário do C++, vale só o complemento de rust-teste/comum/idioma
