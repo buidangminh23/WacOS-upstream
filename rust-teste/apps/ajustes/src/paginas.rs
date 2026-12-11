@@ -784,7 +784,8 @@ pub fn atualizacao() -> Page {
                 shell_open("https://github.com/renzyxreal/WacOS", None);
                 return;
             }
-            if std::path::Path::new(&setup).exists() {
+            let pessoal = std::fs::read_to_string(format!("{}\\versao.txt", bin_dir())).unwrap_or_default().trim_start_matches('\u{feff}').starts_with("rust-");
+            if !pessoal && std::path::Path::new(&setup).exists() {
                 shell_open(&setup, Some("--atualizar"));
                 return;
             }

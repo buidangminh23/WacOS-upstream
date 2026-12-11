@@ -30,7 +30,7 @@ $vf = Join-Path $Bin 'versao.txt'
 if (Test-Path $vf) { $v = @(Get-Content $vf); if ($v.Count -ge 1) { $atual = $v[0].Trim() } }
 $out.Add("atual=$atual")
 if (-not $Verificar) { Write-Host "Installed WacOS: $(if ($atual) { $atual } else { 'unknown version' })" }
-if ($atual -like 'rust-*') { Erro "this is a personal build ($atual) made from the minhspark/main branch; it is updated by building that branch, not from the public releases" }
+if ($atual -like 'rust-*') { & (Join-Path $PSScriptRoot 'atualizar-pessoal.ps1') -Verificar:$Verificar -Saida $Saida -Bin $Bin; exit $LASTEXITCODE }
 
 $h = @{ 'User-Agent' = 'WacOS-atualizador' }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
