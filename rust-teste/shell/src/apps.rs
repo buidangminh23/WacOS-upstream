@@ -149,6 +149,7 @@ struct DaJanela {
     aumid: String,
     aumid_proc: String,
     tem_aumid_proc: bool,
+    chrome_icon: String,
 }
 static JAN: Mutex<Option<HashMap<isize, DaJanela>>> = Mutex::new(None);
 fn guardado(h: HWND) -> DaJanela {
@@ -399,6 +400,10 @@ pub fn expose_id_of(id: &str, exe: &str) -> String {
 }
 /// o "Google Profile.ico" que o Chrome põe em cada janela de perfil
 fn chrome_window_icon(h: HWND) -> String {
+    let cached = guardado(h);
+    if !cached.chrome_icon.is_empty() {
+        return cached.chrome_icon;
+    }
     let mut icon = window_property(h, &PKEY_AppUserModel_RelaunchIconResource);
     if icon.is_empty() {
         return String::new();
@@ -407,7 +412,23 @@ fn chrome_window_icon(h: HWND) -> String {
         icon.truncate(i);
     }
     let icon = icon.trim_matches('"').to_string();
-    if icon.to_lowercase().ends_with("\\google profile.ico") { icon } else { String::new() }
+    if !is_chrome_profile_icon(&icon) {
+        return String::new();
+    }
+    guarda(h, &cached, |window| window.chrome_icon = icon.clone());
+    icon
+}
+fn is_chrome_profile_icon(icon: &str) -> bool {
+    lower(icon).ends_with("\\google profile.ico")
+}
+fn chrome_pin_matches(pin: &App, window_id: &str, exe: &str, profile_icon: &str) -> bool {
+    if !pin.pinned || !chrome_browser(&pin.id, &pin.exe) || lower(&pin.exe) != exe || !chrome_browser(window_id, exe) {
+        return false;
+    }
+    if is_chrome_profile_icon(&pin.chrome_icon) && is_chrome_profile_icon(profile_icon) {
+        return lower(&pin.chrome_icon) == lower(profile_icon);
+    }
+    pin.id == exe && window_id == "aumid:chrome"
 }
 /// issue #368: o ícone do perfil do Chrome ("Google Profile.ico", o do Windows) só vale com dois perfis ou mais no
 /// Dock, para dar para diferenciar. Com um só, o Chrome usa o ícone do tema, como os outros apps
@@ -421,13 +442,14 @@ fn chrome_profile_icon(a: &App) -> String {
     if !a.chrome_icon.is_empty() {
         return a.chrome_icon.clone();
     }
-    if a.launch.to_lowercase().ends_with(".lnk") {
-        let (_, _, icon) = read_link_icon(&a.launch);
-        if icon.to_lowercase().ends_with("\\google profile.ico") {
-            return icon;
-        }
+    chrome_link_icon(&a.launch)
+}
+fn chrome_link_icon(path: &str) -> String {
+    if !lower(path).ends_with(".lnk") {
+        return String::new();
     }
-    String::new()
+    let (_, _, icon) = read_link_icon(path);
+    if is_chrome_profile_icon(&icon) { icon } else { String::new() }
 }
 fn read_link_icon(lnk: &str) -> (String, String, String) {
     let (t, a) = read_link(lnk);
@@ -607,7 +629,8 @@ pub fn load(finder_exe: &str) {
             }
             let mut x = App { id: p[0].into(), launch: p[1].into(), name: p[2].into(), exe: p.get(3).copied().unwrap_or("").into(), pinned: true, ..Default::default() };
             if chrome_exe(&x.exe) {
-                x.chrome_icon = p.get(4).copied().unwrap_or("").into();
+                x.chrome_icon = p.get(4).copied().filter(|icon| is_chrome_profile_icon(icon))
+                    .map(str::to_string).unwrap_or_else(|| chrome_link_icon(&x.launch));
             }
             let o = our_name(if x.exe.is_empty() { &x.launch } else { &x.exe });
             if !o.is_empty() {
@@ -642,7 +665,8 @@ pub fn load(finder_exe: &str) {
             if t.ends_with("explorer.exe") || lower(&aumid) == "microsoft.windows.explorer" {
                 continue;
             }
-            l.push(App { id: if aumid.is_empty() { t.clone() } else { format!("aumid:{}", lower(&aumid)) }, exe: t, launch: lnk, name: name[..name.len() - 4].into(), pinned: true, ..Default::default() });
+            let chrome_icon = if chrome_exe(&t) { chrome_link_icon(&lnk) } else { String::new() };
+            l.push(App { id: if aumid.is_empty() { t.clone() } else { format!("aumid:{}", lower(&aumid)) }, exe: t, launch: lnk, name: name[..name.len() - 4].into(), chrome_icon, pinned: true, ..Default::default() });
         }
     }
     log!("dock: importados {} apps fixos da barra de tarefas", l.len() - 1);
@@ -764,6 +788,7 @@ pub fn refresh() -> bool {
     let mut found: BTreeMap<String, Vec<AppWin>> = BTreeMap::new();
     let mut exe_of: HashMap<String, String> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
+    let mut chrome_aliases = Vec::new();
     let mut hs: Vec<HWND> = Vec::new();
     unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
         (*(l.0 as *mut Vec<HWND>)).push(h);
@@ -780,13 +805,16 @@ pub fn refresh() -> bool {
         let exe = lower(&exe_of_window(h));
         let id_fixo = list().iter().any(|a| a.id == id && a.pinned);
         if !id_fixo {
-            // PR #355: o Chrome só cai no ícone fixo do próprio .exe com o perfil padrão; os outros perfis ficam à parte
-            if let Some(a) = list().iter().find(|a| {
-                let a_exe = lower(&a.exe);
-                a.id != id
-                    && !a_exe.is_empty()
-                    && same_app_exe(&a_exe, &exe)
-                    && if chrome_exe(&exe) { a.pinned && a.id == exe && id == "aumid:chrome" } else { !id.starts_with("aumid:") || !a.id.starts_with("aumid:") || (a.pinned && exe_de_um_app(&exe)) }
+            if chrome_exe(&exe) {
+                if chrome_browser(&id, &exe) && list().iter().any(|a| a.pinned && lower(&a.exe) == exe) {
+                    let profile_icon = chrome_window_icon(h);
+                    if let Some(pin) = list().iter().find(|a| chrome_pin_matches(a, &id, &exe, &profile_icon)) {
+                        chrome_aliases.push(std::mem::replace(&mut id, pin.id.clone()));
+                    }
+                }
+            } else if let Some(a) = list().iter().find(|a| {
+                a.id != id && same_app_exe(&lower(&a.exe), &exe)
+                    && (!id.starts_with("aumid:") || !a.id.starts_with("aumid:") || (a.pinned && exe_de_um_app(&exe)))
             }) {
                 id = a.id.clone();
             }
@@ -936,6 +964,11 @@ pub fn refresh() -> bool {
         list().push(x);
         if !dirty_icons.contains(&new_id) {
             dirty_icons.push(new_id);
+        }
+    }
+    for id in chrome_aliases {
+        if !found.contains_key(&id) {
+            forget_recent(&id);
         }
     }
     // Mesa e Dock > "Mostrar apps sugeridos e recentes no Dock" (dock_recentes, desligado por padrão; o show-recents do
@@ -2029,7 +2062,10 @@ fn launch_now(mut a: App, args: &str) {
             }));
         }
     }
-    if chrome_browser(&a.id, &a.exe) && !a.launch.to_lowercase().ends_with(".lnk") && a.chrome_icon.to_lowercase().ends_with("\\google profile.ico") {
+    if chrome_browser(&a.id, &a.exe)
+        && (!lower(&a.launch).ends_with(".lnk") || !exists(&a.launch))
+        && is_chrome_profile_icon(&a.chrome_icon)
+    {
         // PR #355: o perfil certo do Chrome (a pasta do perfil é a do ícone)
         let ci = &a.chrome_icon;
         if let Some(end) = ci.rfind('\\') {
@@ -2301,7 +2337,8 @@ pub fn pin_path(path: &str, at: i32) -> bool {
     } else {
         file.rsplit_once('.').map(|x| x.0).unwrap_or(file).to_string()
     };
-    let x = App { id, exe: t, launch: path.into(), name, pinned: true, ..Default::default() };
+    let chrome_icon = if chrome_exe(&t) { chrome_link_icon(path) } else { String::new() };
+    let x = App { id, exe: t, launch: path.into(), name, chrome_icon, pinned: true, ..Default::default() };
     let pinned_end = list().iter().rposition(|a| a.finder || a.pinned).map(|i| i + 1).unwrap_or(0) as i32;
     let pos = if at < 1 || at > pinned_end { pinned_end } else { at };
     list().insert(pos as usize, x);
@@ -2416,6 +2453,31 @@ pub fn show_in_finder(a: &App) {
 #[cfg(test)]
 mod dock_match_tests {
     use super::*;
+
+    #[test]
+    fn chrome_pin_matches_only_the_same_browser_profile() {
+        let exe = r"c:\program files\google\chrome\application\chrome.exe";
+        let profile = r"c:\users\example\chrome\default\google profile.ico";
+        let mut pin = App {
+            id: "aumid:chrome".into(),
+            exe: exe.into(),
+            chrome_icon: profile.to_uppercase(),
+            pinned: true,
+            ..Default::default()
+        };
+        assert!(chrome_pin_matches(&pin, "aumid:chrome.default-hash", exe, profile));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome.default-hash", exe, ""));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome.other-hash", exe,
+            r"c:\users\example\chrome\profile 1\google profile.ico"));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome.other-hash", exe,
+            r"c:\users\example\other-data\default\google profile.ico"));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome._crx_test", exe, profile));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome._app_test", exe, profile));
+
+        pin.id = exe.into();
+        pin.chrome_icon.clear();
+        assert!(chrome_pin_matches(&pin, "aumid:chrome", exe, ""));
+    }
 
     #[test]
     fn electron_apps_are_single_app_exes_while_browsers_are_not() {
