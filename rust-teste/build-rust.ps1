@@ -102,6 +102,13 @@ foreach ($d in @(@("$cpp\icones", 'icones'), @("$repo\icones", 'icones'), @("$pr
         robocopy $d[0] $alvo /E /XO /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
     }
 }
+# Limpeza: cada mudança de feature do crate windows gera uma cópia nova (~600 MB) em <perfil>\build\windows\<hash>
+# e o cargo nunca apaga as velhas (35 cópias = 16 GB em 09/12). Fica só com as 2 mais recentes de cada perfil.
+foreach ($w in @(Get-ChildItem $tgt -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'build\windows' } | Where-Object { Test-Path $_ })) {
+    Get-ChildItem $w -Directory | Sort-Object LastWriteTime -Descending | Select-Object -Skip 2 | ForEach-Object {
+        Remove-Item -Recurse -Force $_.FullName -ErrorAction SilentlyContinue
+    }
+}
 $sha = (git -C $repo rev-parse --short HEAD).Trim()
 # bin\versao.txt como o do publicar.ps1 (versão, commit, data); a versão diz que é a edição em Rust
 # -Versao build-N (a release em que o zip vai): o Ajustes da edição em Rust compara com a mais nova do GitHub (issue #326)

@@ -91,6 +91,10 @@ fn is_game(fg: HWND, pid: u32) -> Option<(String, &'static str)> {
     if s().extra.iter().any(|e| exe == *e || path.contains(e.as_str())) {
         return Some((exe, "jogos.txt"));
     }
+    // o Roblox não fica em pasta de loja e a classe da janela dele (WINDOWSCLIENT) é genérica: vai pelo .exe
+    if exe == "robloxplayerbeta.exe" {
+        return Some((exe, "Roblox"));
+    }
     if CLASSES.contains(&cls.as_str()) {
         return Some((exe, "motor de jogo"));
     }
@@ -180,6 +184,8 @@ fn apply(on: bool) {
     ponteiro::pausar(on); // sem Raw Input do mouse
     revelar::pausar(on); // sem gancho global do mouse
     cantos::pausar(on); // sem ler o ponteiro 20x/s
+    crate::gestos::pausar(on);
+    crate::mouse_atalhos::pausar(on);
     ganchos(!on); // sem os avisos de posição
     eco(on);
     if on {

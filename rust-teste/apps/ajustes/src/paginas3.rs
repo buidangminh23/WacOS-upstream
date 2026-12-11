@@ -234,6 +234,19 @@ pub fn personalizar_dock() -> Page {
     }))])));
     p
 }
+pub fn personalizar_palco() -> Page {
+    let mut p = Page::default();
+    p.groups.push(g(vec![
+        flag(&tr_pick("Mostrar apps recentes", "Show Recent Applications"), "palco_recentes", "1", &tr_pick("Desligado: a faixa oculta automaticamente e desliza ao encostar na borda da tela.", "Off: auto-hides the strip and slides it in when your pointer hits the screen edge.")),
+        flag(&tr_pick("Mostrar itens na Mesa", "Show Desktop Items"), "palco_mesa_icones", "1", &tr_pick("Desligado: oculta os ícones da mesa enquanto o Organizador Visual está ativo (reaparecem ao clicar no papel de parede).", "Off: hides desktop icons while Stage Manager is active (they reappear when clicking the wallpaper).")),
+    ], &tr_pick("Faixa e Área de Trabalho", "Strip & Desktop"), ""));
+    p.groups.push(g(vec![
+        popup_v(&tr_pick("Mostrar janelas de um aplicativo", "Show windows from an application"), vec![tr_pick("Todas de Uma Vez", "All at Once"), tr_pick("Uma de Cada Vez", "One at a Time")], || if setting("palco_janelas", "todas") == "uma" { 1 } else { 0 }, |i| set_setting("palco_janelas", if i == 1 { "uma" } else { "todas" })),
+        popup_v(&tr_pick("Visual e animações", "Visuals & animations"), vec![tr_pick("macOS 3D e voo (GPU)", "macOS 3D & Fly (GPU)"), tr_pick("Clássico 2D (DWM)", "Classic 2D (DWM)")], || if setting("palco_visual", "classico") == "classico" { 1 } else { 0 }, |i| set_setting("palco_visual", if i == 1 { "classico" } else { "macos" })),
+        note(&tr_pick("Arraste um cartão para o palco (ou use Shift+Clique) para agrupar apps; clique com o botão direito num cartão para separar grupos.", "Drag a card onto the stage (or Shift+Click) to group apps; right-click any card to split groups.")),
+    ], &tr_pick("Janelas e Visual", "Windows & Visuals"), ""));
+    p
+}
 pub fn personalizar_mesa() -> Page {
     let mut p = Page::default();
     let tam = def(slider("Tamanho dos ícones", 16.0, 128.0, || num_setting("mesa_icone_tamanho", 64.0), set_num("mesa_icone_tamanho"), "Pequeno", "Grande"), 64.0);
@@ -246,6 +259,7 @@ pub fn personalizar_mesa() -> Page {
         txt,
         flag1("Alinhar à grade", "mesa_grade", "0"),
         toggle("Usar Pilhas", || setting("mesa_pilhas", "0") == "1", |on| set_setting("mesa_pilhas", if on { "1" } else { "0" }), "Agrupa os arquivos da mesa por tipo."),
+        flag("Nome escuro em papel de parede claro", "mesa_nome_escuro", "1", "Desligado, o nome fica sempre branco com sombra, como no Mac."),
     ], "Ícones da Mesa", ""));
     // GitHub #10: como no Finder do Mac (Ajustes > Geral > Mostrar estes itens na mesa)
     p.groups.push(g(vec![
@@ -409,9 +423,20 @@ pub fn mesa_dock() -> Page {
         set_setting("cantos_tela", if on { "1" } else { "0" });
         rebuild();
     }, "Arredonda os cantos de cada monitor, como nas telas do Mac.");
-    let mut cantos_raio = def(slider("Raio dos cantos", 4.0, 40.0, || num_setting("cantos_tela_raio", 12.0), set_num("cantos_tela_raio"), "Pequeno", "Grande"), 12.0);
+    let mut cantos_raio = def(slider("Raio dos cantos", 1.0, 100.0, || num_setting("cantos_tela_raio", 12.0), set_num("cantos_tela_raio"), "Pequeno", "Grande"), 12.0);
     cantos_raio.enabled = cantos_on;
-    p.groups.push(g(vec![cantos, cantos_raio], "Cantos da Tela", ""));
+    // no controle é difícil acertar o número: dá para digitar
+    let raio = || num_setting("cantos_tela_raio", 12.0).round();
+    let mut cantos_exato = link_v("Valor exato", move || {
+        crate::ask_text(&tr("Raio dos cantos em pt (de 1 a 100)"), "", "OK", false, Rc::new(|v: String| {
+            if let Some(pt) = le_raio(&v) {
+                set_setting("cantos_tela_raio", &pt.to_string());
+                rebuild();
+            }
+        }), &raio().to_string());
+    }, 0, 0, move || format!("{} pt", raio()));
+    cantos_exato.enabled = cantos_on;
+    p.groups.push(g(vec![cantos, cantos_raio, cantos_exato], "Cantos da Tela", ""));
     let spi_arranging = |on: bool| unsafe {
         let _ = SystemParametersInfoW(SYSTEM_PARAMETERS_INFO_ACTION(0x0083), on as u32, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
     };
@@ -437,7 +462,10 @@ pub fn mesa_dock() -> Page {
         uri("Navegador padrão", "ms-settings:defaultapps", 0, 0),
     ], "Janelas", ""));
     // Organizador Visual (Stage Manager)
-    p.groups.push(g(vec![flag1("Organizador Visual", "organizador", "0")], "", "Os outros apps ficam numa faixa à esquerda; clique numa miniatura para trazer o app."));
+    p.groups.push(g(vec![
+        flag1("Organizador Visual", "organizador", "0"),
+        link(&tr_pick("Personalizar Organizador Visual…", "Customize Stage Manager…"), || push_page(&tr_pick("Organizador Visual", "Stage Manager"), personalizar_palco), 0, 0),
+    ], "Organizador Visual", "Os outros apps ficam numa faixa lateral; clique ou arraste uma miniatura para trazer ou agrupar apps."));
     // Cantos Ativos (como no Mac): uma ação por canto da tela; o Shell lê canto_se/sd/ie/id
     const VALS: [&str; 11] = ["nada", "mission", "janelas", "mesa", "launchpad", "notificacoes", "central", "spotlight", "bloquear", "tela", "nota"];
     const NAMES: [&str; 11] = ["Nada", "Mission Control", "Janelas do Aplicativo", "Mesa", "Launchpad", "Central de Notificações", "Central de Controle", "Spotlight", "Bloquear Tela", "Descansar a Tela", "Nota Rápida"];
@@ -704,8 +732,108 @@ pub fn spotlight() -> Page {
     p.groups.push(g(vec![atalho], "Teclado", "Com Alt+Espaço ou Ctrl+Espaço, o Win+Espaço volta a trocar o idioma do teclado no Windows."));
     // o Spotlight do Mac tem "Ajudar a melhorar a busca" e as sugestões da web; no WacOS, as do Google (spotlight_google)
     p.groups.push(g0(vec![toggle("Sugestões da web", || setting("spotlight_google", "1") == "1", |on| set_setting("spotlight_google", if on { "1" } else { "0" }), "O que você digita vai para o Google para sugerir pesquisas")]));
+    p.groups.push(g(
+        palavras_chave(),
+        &tr_pick("Atalhos de Palavra-Chave", "Keyword Shortcuts"),
+        &tr_pick("Digite a palavra no Spotlight e aperte Tab: \"kl\" + Tab + \"chrome\" lista os processos do Chrome para encerrar. Escolha a ação de cada palavra.", "Type the word in Spotlight and press Tab: \"kl\" + Tab + \"chrome\" lists the Chrome processes to kill. Pick the action for each word."),
+    ));
     p.groups.push(g(vec![uri("Permissões de Pesquisa", "ms-settings:search-permissions", 0xE721, C_GRAY), uri("Pesquisa no Windows (Indexação)", "ms-settings:cortana-windowssearch", 0xE8B7, C_BLUE)], "Resultados da Pesquisa", "O Spotlight usa o índice de pesquisa do Windows para achar arquivos."));
     p
+}
+
+// os atalhos de palavra-chave do Spotlight (comum::palavras): uma linha por palavra, com a ação num menu
+fn atalhos_kw() -> Vec<palavras::Atalho> {
+    palavras::ler(&setting(palavras::CHAVE, palavras::PADRAO))
+}
+fn grava_kw(l: &[palavras::Atalho]) {
+    set_setting(palavras::CHAVE, &palavras::gravar(l));
+    rebuild();
+}
+/// "Pesquisar num site": pede o endereço, com {q} onde entra o texto digitado
+fn pede_url_kw(palavra: String, atual: String) {
+    let pre = if atual.is_empty() { "https://www.example.com/search?q={q}".to_string() } else { atual };
+    crate::ask_text(
+        &format!("{} \u{201C}{}\u{201D}", tr_pick("Site do atalho", "Website for"), palavra),
+        &tr_pick("Endereço da pesquisa do site. {q} vira o texto digitado no Spotlight.", "The site's search address. {q} becomes the text typed in Spotlight."),
+        &tr_pick("OK", "OK"),
+        false,
+        Rc::new(move |u: String| {
+            let u = u.trim().to_string();
+            if u.is_empty() {
+                return;
+            }
+            let mut l = atalhos_kw();
+            if let Some(a) = l.iter_mut().find(|a| a.palavra == palavra) {
+                a.acao = palavras::Acao::Url;
+                a.arg = u;
+            }
+            grava_kw(&l);
+        }),
+        &pre,
+    );
+}
+fn palavras_chave() -> Vec<Row> {
+    let mut opts: Vec<String> = palavras::ACOES.iter().map(|a| a.nome()).collect();
+    opts.push(tr_pick("Remover atalho", "Remove shortcut"));
+    let mut rows: Vec<Row> = atalhos_kw()
+        .into_iter()
+        .map(|at| {
+            let (pg, ps) = (at.palavra.clone(), at.palavra.clone());
+            let mut r = popup_v(
+                &at.palavra,
+                opts.clone(),
+                move || atalhos_kw().iter().find(|a| a.palavra == pg).and_then(|a| palavras::ACOES.iter().position(|x| *x == a.acao)).map(|i| i as i32).unwrap_or(0),
+                move |i| {
+                    let mut l = atalhos_kw();
+                    let Some(pos) = l.iter().position(|a| a.palavra == ps) else { return };
+                    match palavras::ACOES.get(i.max(0) as usize).copied() {
+                        None => {
+                            l.remove(pos);
+                            grava_kw(&l);
+                        }
+                        Some(palavras::Acao::Url) => pede_url_kw(ps.clone(), l[pos].arg.clone()),
+                        Some(a) => {
+                            l[pos].acao = a;
+                            l[pos].arg.clear();
+                            grava_kw(&l);
+                        }
+                    }
+                },
+            );
+            if at.acao == palavras::Acao::Url {
+                r.detail = at.arg.clone();
+            }
+            r
+        })
+        .collect();
+    rows.push(button(
+        &tr_pick("Novo atalho", "New shortcut"),
+        &tr_pick("Adicionar\u{2026}", "Add\u{2026}"),
+        || {
+            crate::ask_text(
+                &tr_pick("Nova palavra-chave", "New keyword"),
+                &tr_pick("Uma palavra curta, sem espaços (ex.: \"tr\"). Depois escolha a ação dela na lista.", "A short word with no spaces (e.g. \"tr\"). Then pick its action in the list."),
+                &tr_pick("Adicionar", "Add"),
+                false,
+                Rc::new(|t: String| {
+                    let w = t.trim().to_lowercase();
+                    let mut l = atalhos_kw();
+                    if !palavras::palavra_valida(&w) || l.iter().any(|a| a.palavra == w) {
+                        return;
+                    }
+                    l.push(palavras::Atalho { palavra: w, acao: palavras::Acao::Google, arg: String::new() });
+                    grava_kw(&l);
+                }),
+                "",
+            );
+        },
+        "",
+    ));
+    rows.push(button(&tr_pick("Atalhos padrão", "Default shortcuts"), &tr_pick("Restaurar", "Restore"), || {
+        set_setting(palavras::CHAVE, palavras::PADRAO);
+        rebuild();
+    }, "kl, gg, yt, wiki, run, ai"));
+    rows
 }
 
 // ================= Imagem de Fundo
@@ -732,6 +860,7 @@ fn add_photo() {
 struct Item {
     path: String,
     label: String,
+    dark: Option<String>, // par claro/escuro: path = versão clara, dark = escura (papel de parede dinâmico)
 }
 #[derive(Clone)]
 struct Sec {
@@ -754,6 +883,55 @@ fn list_images(dir: &str) -> Vec<String> {
     v.sort();
     v
 }
+// tira "light"/"dark"/"white" do nome: devolve (nome base, é_escuro) se o nome tem a marca
+fn variant_of(stem: &str) -> Option<(String, bool)> {
+    let low = stem.to_lowercase();
+    for (tok, dark) in [("dark", true), ("light", false), ("white", false)] {
+        if let Some(i) = low.find(tok) {
+            let base = format!("{}{}", &low[..i], &low[i + tok.len()..]);
+            let base: String = base.chars().filter(|c| c.is_alphanumeric()).collect();
+            return Some((base, dark));
+        }
+    }
+    None
+}
+// duas imagens do mesmo nome, uma clara e uma escura, viram um só quadro (papel de parede dinâmico)
+fn pair_up(items: Vec<Item>) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    let mut used = vec![false; items.len()];
+    for i in 0..items.len() {
+        if used[i] || items[i].path.starts_with('*') {
+            continue;
+        }
+        let v = variant_of(&file_stem(&items[i].path));
+        let mut item = items[i].clone();
+        if let Some((base, dark)) = v {
+            if let Some(j) = (0..items.len()).find(|&j| j != i && !used[j] && matches!(variant_of(&file_stem(&items[j].path)), Some((b, d)) if b == base && d != dark)) {
+                used[j] = true;
+                let (l, d) = if dark { (&items[j], &items[i]) } else { (&items[i], &items[j]) };
+                item = Item { path: l.path.clone(), label: file_stem(&l.path).to_string(), dark: Some(d.path.clone()) };
+                let lab = file_stem(&l.path);
+                let lw = lab.to_lowercase();
+                let t = ["light", "white"].iter().find_map(|k| lw.find(k).map(|i| (i, k.len())));
+                if let Some((i, n)) = t {
+                    let r = format!("{}{}", &lab[..i], &lab[i + n..]);
+                    let r = r.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+                    if !r.is_empty() {
+                        item.label = r;
+                    }
+                }
+            }
+        }
+        used[i] = true;
+        out.push(item);
+    }
+    for (i, it) in items.iter().enumerate() {
+        if it.path.starts_with('*') && !used[i] {
+            out.insert(0, it.clone());
+        }
+    }
+    out
+}
 fn build_secs() -> Vec<Sec> {
     // na pasta Pictures do perfil (fora do OneDrive); se não existir, na pasta Imagens do Windows
     let mut mac_dir = std::env::var("USERPROFILE").map(|p| format!("{p}\\Pictures\\Wallpapers macOS")).unwrap_or_default();
@@ -766,7 +944,7 @@ fn build_secs() -> Vec<Sec> {
     let (mut dyn_, mut rest) = (Vec::new(), Vec::new());
     for v in VERS {
         for (k, f) in list_images(&format!("{mac_dir}\\{v}")).into_iter().enumerate() {
-            let it = Item { path: f, label: v.into() };
+            let it = Item { path: f, label: v.into(), dark: None };
             if k == 0 {
                 dyn_.push(it);
             } else {
@@ -779,16 +957,16 @@ fn build_secs() -> Vec<Sec> {
         secs.push(Sec { title: "Papéis de Parede Dinâmicos".into(), items: Rc::new(dyn_) });
     }
     // suas fotos: as outras pastas de papel de parede (sem as do macOS); "Adicionar Foto…" é o primeiro quadro
-    let mut mine = vec![Item { path: "*adicionar*".into(), label: "Adicionar Foto…".into() }];
+    let mut mine = vec![Item { path: "*adicionar*".into(), label: "Adicionar Foto…".into(), dark: None }];
     let md = mac_dir.to_lowercase();
     for f in sys::wallpaper_choices() {
         if mac_dir.is_empty() || !f.to_lowercase().starts_with(&md) {
-            mine.push(Item { label: file_stem(&f), path: f });
+            mine.push(Item { label: file_stem(&f), path: f, dark: None });
         }
     }
-    secs.push(Sec { title: "Suas Fotos".into(), items: Rc::new(mine) });
+    secs.push(Sec { title: "Suas Fotos".into(), items: Rc::new(pair_up(mine)) });
     for c in ["Paisagem", "Cidades", "Debaixo d'Água", "Terra"] {
-        let a: Vec<Item> = list_images(&format!("{mac_dir}\\Aerials\\{c}")).into_iter().map(|f| Item { label: file_stem(&f), path: f }).collect();
+        let a: Vec<Item> = pair_up(list_images(&format!("{mac_dir}\\Aerials\\{c}")).into_iter().map(|f| Item { label: file_stem(&f), path: f, dark: None }).collect());
         if !a.is_empty() {
             secs.push(Sec { title: c.into(), items: Rc::new(a) });
         }
@@ -811,7 +989,7 @@ fn build_secs() -> Vec<Sec> {
                 _ => idioma::cap(w2),
             })
             .collect();
-        mac.push(Item { path: f, label: nice.join(" ") });
+        mac.push(Item { path: f, label: nice.join(" "), dark: None });
     }
     if !mac.is_empty() {
         secs.push(Sec { title: "Mac".into(), items: Rc::new(mac) });
@@ -874,6 +1052,7 @@ pub fn fundo() -> Page {
         }
     });
     p.groups.push(plain(head));
+    p.groups.push(g(vec![note("Dica: adicione 2 papéis de parede com o mesmo nome, um escuro e um claro (com \"dark\" e \"light\" ou \"white\" no nome, por exemplo praia-dark.jpg e praia-light.jpg). Eles viram um papel de parede dinâmico, que muda sozinho com o tema Claro ou Escuro.")], "", ""));
     if mons.len() > 1 {
         let mut opts = vec![tr("Todos os monitores")];
         for (i, m) in mons.iter().enumerate() {
@@ -932,8 +1111,15 @@ pub fn fundo() -> Page {
                 if let Some(b) = bitmap_from_file(&it.path, 256) {
                     draw_cover(c, &b, t, 6.0);
                 }
-                if it.path.eq_ignore_ascii_case(&cur2) {
+                if it.path.eq_ignore_ascii_case(&cur2) || it.dark.as_deref().map(|d| d.eq_ignore_ascii_case(&cur2)).unwrap_or(false) {
                     stroke_rr(c, inflate(t, 2.5), 8.0, c.accent, 2.5);
+                }
+                if it.dark.is_some() {
+                    // selo de dinâmico como no macOS: círculo meio cheio no canto de baixo à esquerda
+                    let (bx, by) = (t.left + 11.0, t.bottom - 11.0);
+                    fill_ellipse(c, pt(bx, by), 7.5, col(0.0, 0.0, 0.0, 0.45));
+                    stroke_rr(c, rf(bx - 5.0, by - 5.0, bx + 5.0, by + 5.0), 5.0, col(1.0, 1.0, 1.0, 0.95), 1.2);
+                    fill_rr(c, rf(bx - 5.0, by - 5.0, bx, by + 5.0), 2.5, col(1.0, 1.0, 1.0, 0.95));
                 }
                 text(c, &it.label, rf(t.left, t.bottom + 3.0, t.right, t.bottom + LABEL), &c.note_center, c.text);
             }
@@ -957,7 +1143,15 @@ pub fn fundo() -> Page {
                 add_photo();
                 return;
             }
-            sys::set_wallpaper(&items[i].path);
+            let it = &items[i];
+            if let Some(d) = &it.dark {
+                let claro = sys::theme_is_light();
+                sys::set_wallpaper(if claro { &it.path } else { d });
+                set_setting("fundo_dinamico", &format!("{}|{}", it.path, d));
+                set_setting("fundo_dyn_tema", if claro { "1" } else { "0" });
+            } else {
+                sys::set_wallpaper(&it.path);
+            }
             rebuild();
         });
         p.groups.push(Group { rows: vec![grid], boxed: false, ..Default::default() });
@@ -1380,7 +1574,35 @@ pub fn trackpad() -> Page {
     // pedido do Discord: três dedos trocam de app direto, sem a tela do Alt+Tab (shell/src/gestos.rs); desligado por padrão
     let mut tres = flag1("Três dedos como no Mac", "gesto_tres_dedos", "0");
     tres.detail = "Deslizar três dedos para os lados troca de app sem abrir a tela do Windows; para cima abre o Mission Control e para baixo o Exposé do app. Enquanto estiver ligado, o gesto de três dedos do Windows fica desligado (volta ao desligar).".into();
-    p.groups.push(g(vec![tres], "Gestos", ""));
+    // opt-in: deslize 1:1 entre Espaços (4 dedos) e apps (3 dedos) em shell/src/espaco_slide.rs; desligado por padrão
+    let mut slide = flag1("Deslizar entre Espaços e apps com o gesto", "espaco_slide", "0");
+    slide.detail = "O gesto de quatro dedos para os lados desliza entre os Espaços acompanhando os dedos, e o de três dedos (com \"Três dedos como no Mac\") desliza entre os apps. Desligado, a troca é instantânea como antes.".into();
+    p.groups.push(g(vec![
+        tres,
+        slide,
+        toggle(
+            &tr_pick("Gestos 1:1 no trackpad para o Mission Control", "1:1 touchpad gestures for Mission Control"),
+            || setting("gestos_trackpad", "0") == "1",
+            |on| set_setting("gestos_trackpad", if on { "1" } else { "0" }),
+            &tr_pick("Deslizar para cima acompanha os dedos; funciona apenas em trackpads de precisão.", "Swipe up follows your fingers; works on Windows Precision Touchpads."),
+        ),
+        popup_v(
+            &tr_pick("Dedos para deslizar", "Swipe fingers"),
+            vec![tr_pick("3 dedos", "3 fingers"), tr_pick("4 dedos", "4 fingers")],
+            || (setting("gestos_dedos", "3") == "4") as i32,
+            |i| set_setting("gestos_dedos", if i == 1 { "4" } else { "3" }),
+        ),
+        popup_v(
+            &tr_pick("Deslizar para baixo", "Swipe down action"),
+            vec![tr_pick("Exposé do App", "App Exposé"), tr_pick("Mostrar a Mesa", "Show Desktop"), tr_pick("Nada", "Off")],
+            || match setting("gestos_baixo", "janelas").as_str() {
+                "mesa" => 1,
+                "nada" => 2,
+                _ => 0,
+            },
+            |i| set_setting("gestos_baixo", ["janelas", "mesa", "nada"][i.clamp(0, 2) as usize]),
+        ),
+    ], "Gestos", ""));
     p
 }
 pub fn impressoras() -> Page {
@@ -1427,7 +1649,23 @@ pub fn experimental() -> Page {
     let mut direita = flag1("Botões da janela à direita", "semaforos_direita", "0");
     direita.detail = "Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.".into();
     // pedido no Discord (IggY): escolher os apps que ficam sem os botões do Mac (janelas-excluidas.txt)
-    p.groups.push(g(vec![tit, propria, direita, crate::excluidas::linha()], "Janelas", ""));
+    // os cantos pelo próprio DWM (comum::cantos_dwm): liga pedindo o UAC para instalar o ajudante; recusado, volta
+    let cantos = toggle("Cantos do Mac em todos os apps", || setting("cantos_dwm", "0") == "1", |v| {
+        set_setting("cantos_dwm", if v { "1" } else { "0" });
+        if v && !comum::cantos_dwm::instalar_se_preciso() {
+            set_setting("cantos_dwm", "0");
+        }
+        rebuild();
+    }, "O Windows arredonda os cantos de todas as janelas com o raio do tema, inclusive no Chrome e nos apps Electron, com a borda e a sombra acompanhando. Pede permissão de administrador uma vez.");
+    // 10/12: as maximizadas também arredondadas (o ajudante tira o teste do DWM que zera o raio delas); só com os cantos ligados
+    let mut maxi = flag1("Arredondar também as janelas maximizadas", "cantos_maximizada", "1");
+    maxi.detail = "Como no Mac, a janela que ocupa a tela toda continua com os cantos arredondados.".into();
+    let mut linhas = vec![tit, propria, direita, cantos];
+    if setting("cantos_dwm", "0") == "1" {
+        linhas.push(maxi);
+    }
+    linhas.push(crate::excluidas::linha());
+    p.groups.push(g(linhas, "Janelas", ""));
     // o Configurações do Windows trazido para cá (w_*.rs): os links ms-settings: e a janela dele viram este Ajustes
     let mut no_lugar = flag1("Abrir este Ajustes no lugar das Configurações do Windows", "ajustes_no_lugar_windows", "0");
     no_lugar.detail = "Os links para as Configurações do Windows (de apps, do Spotlight, do menu da área de trabalho) abrem a página equivalente daqui. O que só o Windows muda continua abrindo nele pelo botão \"Abrir no Windows…\".".into();
@@ -1608,7 +1846,7 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
         it("Mesa e Dock", 0xE7F4, 0x1C1C1E, mesa_dock, 1, "dock tamanho ampliação ocultar janelas", "dock"),
         it("Telas", 0xE706, C_BLUE, telas, 1, "monitor brilho resolução escala night shift luz noturna hdr rotação orientação display", "telas"),
         it("Protetor de Tela", 0xE8B9, C_CYAN, protetor, 1, "proteção de tela", "protetor"),
-        it("Spotlight", 0xE721, C_GRAY, spotlight, 1, "pesquisa busca índice", "spotlight"),
+        it("Spotlight", 0xE721, C_GRAY, spotlight, 1, "pesquisa busca índice atalhos palavra-chave keyword shortcuts", "spotlight"),
         it("Imagem de Fundo", 0xE771, C_TEAL, fundo, 1, "papel de parede wallpaper", "fundo"),
         it("Notificações", 0xEA8F, C_RED, notificacoes, 2, "avisos alertas notificações dos apps tela bloqueada dicas", "notificacoes"),
         it("Som", 0xE767, C_PINK, som, 2, "volume saída entrada alto-falante microfone mixer volume por app", "som"),
@@ -1762,4 +2000,17 @@ fn estilo_launchpad() -> Row {
     });
     r.detail = "Automático segue o tema: a grade em tela cheia no Sequoia e no Leopard, o painel Apps do Spotlight no Tahoe e no Golden Gate. O Painel Apps só existe no Tahoe e no Golden Gate; nos outros temas fica a grade.".into();
     r
+}
+/// "20", "20pt" ou "20 px", de 1 a 100
+fn le_raio(s: &str) -> Option<i32> {
+    s.trim().trim_end_matches(|c: char| c.is_ascii_alphabetic()).trim().parse::<i32>().ok().map(|v| v.clamp(1, 100))
+}
+
+#[cfg(test)]
+mod testes_cantos {
+    #[test]
+    fn raio_digitado() {
+        let v = ["20", " 8 px ", "15pt", "500", "0", "abc", ""].map(super::le_raio);
+        assert_eq!(v, [Some(20), Some(8), Some(15), Some(100), Some(1), None, None]);
+    }
 }
