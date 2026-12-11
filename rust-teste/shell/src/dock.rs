@@ -2497,8 +2497,8 @@ fn paint_v() {
     if st.foto.is_some() {
         return;
     }
+    let moved = want != st.win;
     unsafe {
-        let moved = want != st.win;
         if moved {
             // a janela fica sempre com a faixa inteira; só a região (onde ela recebe o mouse) muda
             let first = st.win.right <= st.win.left || st.win.bottom <= st.win.top;
@@ -2518,6 +2518,9 @@ fn paint_v() {
         backdrop::set_lentes(st.back, &st.lentes);
     }
     update_thumbs(st.bg.top + pad_top() + st.tile);
+    if moved {
+        mantem_ampliacao_por_cima(st);
+    }
 }
 /// a barrinha da borda com o Dock oculto (ocultar automático ou inteligente): 1/3 da tela, centrada, a 4 pt da borda,
 /// cinza clara translúcida; some enquanto o Dock aparece. Em coordenadas do Dock (de lado, vira vertical sozinha)
@@ -3839,12 +3842,11 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             let entrando = st.mouse_x < 0.0;
             st.mouse_x = x;
             st.last_mouse_x = x;
-            if entrando {
-                mantem_ampliacao_por_cima();
-            }
             // o ponteiro pode sair sem WM_MOUSELEAVE (depois do clique com captura, ou o Dock descendo por baixo dele
             // quando um app abre e ele se esconde): a ampliação ficava enorme. Uma olhada a cada 150 ms resolve
-            SetTimer(h, TIMER_SAIDA, 150, None);
+            if entrando {
+                SetTimer(h, TIMER_SAIDA, 150, None);
+            }
             if animating() {
                 ui::frame_clock(st.icons, WM_DOCKFRAME, true);
             }
@@ -4009,6 +4011,7 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if st.dragging || st.press >= 0 {
                 return LRESULT(0);
             }
+            mantem_ampliacao_por_cima(st);
             let mut c = POINT::default();
             let _ = GetCursorPos(&mut c);
             let sob = WindowFromPoint(c);
@@ -4021,8 +4024,6 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 st.hover = -1;
                 ui::frame_clock(st.icons, WM_DOCKFRAME, true);
                 paint();
-            } else {
-                mantem_ampliacao_por_cima(); // o mouse parado no Dock: a outra janela pode ter voltado para cima
             }
             return LRESULT(0);
         }
@@ -4708,9 +4709,8 @@ pub fn external_drop(p: POINT) -> Option<i32> {
 /// ampliação com o mouse no Dock: janela "sempre por cima" de outro programa (a do Claude, players) por cima da área
 /// do Dock cobria os ícones ampliados, que ficavam cortados na borda dela (10/12/2026). Como no C++ (KeepMagnifiedOnTop):
 /// só enquanto amplia e só se ela cruza a área do Dock; menus e dicas não contam
-fn mantem_ampliacao_por_cima() {
-    let st = d();
-    if !st.magnify || st.mouse_x < 0.0 || st.fullscreen || st.icons.0.is_null() || st.win.right <= st.win.left || st.win.bottom <= st.win.top {
+fn mantem_ampliacao_por_cima(st: &D) {
+    if !st.magnify || st.mouse_x < 0.0 || st.reveal < 0.5 || st.fullscreen || st.icons.0.is_null() || st.win.right <= st.win.left || st.win.bottom <= st.win.top {
         return;
     }
     unsafe {
