@@ -30,6 +30,7 @@ $vf = Join-Path $Bin 'versao.txt'
 if (Test-Path $vf) { $v = @(Get-Content $vf); if ($v.Count -ge 1) { $atual = $v[0].Trim() } }
 $out.Add("atual=$atual")
 if (-not $Verificar) { Write-Host "Installed WacOS: $(if ($atual) { $atual } else { 'unknown version' })" }
+if ($atual -like 'rust-*') { Erro "this is a personal build ($atual) made from the minhspark/main branch; it is updated by building that branch, not from the public releases" }
 
 $h = @{ 'User-Agent' = 'WacOS-atualizador' }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -57,7 +58,7 @@ if ($Verificar) { Fim '' }
 
 Write-Host "Latest version: $novo"
 if ($msgs) { Write-Host 'What changes:'; $msgs | Select-Object -First 20 | ForEach-Object { Write-Host "  - $_" } }
-$asset = @($rel.assets) | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
+$asset = @($rel.assets) | Where-Object { $_.name -like 'WacOS-*.zip' } | Select-Object -First 1
 if (-not $asset) { Fim 'The latest release has no .zip package.' 8 }
 $url = [string]$asset.browser_download_url
 # only a package of the project itself, and only with its SHA-256 (GitLab issue #3: fail closed)
