@@ -616,6 +616,9 @@ struct Status {
     gpu: i32,
     ram: i32,
     disk: i32,
+    /// rede: bytes por segundo de entrada (↓) e saída (↑) (-1 = não lido; barra_rede)
+    net_down: f64,
+    net_up: f64,
 }
 /// o Wi-Fi está conectado? (o nome da rede só sai com a permissão de localização; issue #40)
 fn wifi_name() -> Option<String> {
@@ -650,14 +653,29 @@ fn wifi_name() -> Option<String> {
         ok
     }
 }
-/// o que a barra mostra do uso do sistema (bits: 1 CPU, 2 GPU, 4 memória, 8 disco)
+/// velocidade de rede para a barra: "512K", "1.2M", "3.4G" ("–" = ainda não lida)
+fn taxa(bytes_s: f64) -> String {
+    if bytes_s < 0.0 {
+        "–".to_string()
+    } else if bytes_s < 1024.0 * 1024.0 {
+        format!("{:.0}K", bytes_s / 1024.0)
+    } else if bytes_s < 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1}M", bytes_s / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1}G", bytes_s / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+/// o que a barra mostra do uso do sistema (bits: 1 CPU, 2 GPU, 4 memória, 8 disco, 16 rede)
 static USO_QUER: AtomicI32 = AtomicI32::new(0);
+#[derive(Default)]
 struct Uso {
     ocioso0: u64,
     total0: u64,
     pdh: Option<(isize, isize)>,
     pdh_tentou: bool,
     disco_at: u32,
+    /// rede: contadores da última leitura e a hora (ms) dela
+    rede_last: Option<(u64, u64, u32)>,
 }
 fn ler_uso(st: &mut Status, u: &mut Uso) {
     let q = USO_QUER.load(Ordering::Relaxed);
@@ -737,6 +755,38 @@ fn ler_uso(st: &mut Status, u: &mut Uso) {
         } else {
             st.disk = -1;
             u.disco_at = 0;
+        }
+        // rede: bytes por segundo das placas físicas ligadas (como o Monitor de Atividade; barra_rede)
+        if q & 16 != 0 {
+            let (mut entrada, mut saida) = (0u64, 0u64);
+            let mut t: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+            if GetIfTable2(&mut t).is_ok() && !t.is_null() {
+                let tb = &*t;
+                for r in std::slice::from_raw_parts(tb.Table.as_ptr(), tb.NumEntries as usize) {
+                    let ligada = r.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
+                    if r.Type == IF_TYPE_SOFTWARE_LOOPBACK || r.OperStatus != comum::windows::Win32::NetworkManagement::Ndis::IfOperStatusUp || !ligada {
+                        continue;
+                    }
+                    entrada += r.InOctets;
+                    saida += r.OutOctets;
+                }
+                FreeMibTable(t as *const c_void);
+            }
+            let agora = GetTickCount();
+            st.net_down = -1.0;
+            st.net_up = -1.0;
+            if let Some((e0, s0, t0)) = u.rede_last {
+                let segs = agora.wrapping_sub(t0) as f64 / 1000.0;
+                if segs > 0.0 && entrada >= e0 && saida >= s0 {
+                    st.net_down = (entrada - e0) as f64 / segs;
+                    st.net_up = (saida - s0) as f64 / segs;
+                }
+            }
+            u.rede_last = Some((entrada, saida, agora));
+        } else {
+            st.net_down = -1.0;
+            st.net_up = -1.0;
+            u.rede_last = None;
         }
     }
 }
@@ -877,8 +927,8 @@ static PEDIDO: AtomicIsize = AtomicIsize::new(0);
 fn pede_status() {
     if shell::foto() {
         // a foto lê na hora (sem a thread)
-        let mut l = Leitor { wifi_at: 0, audio_at: 0, bt_at: 0, vol: None, uso: Uso { ocioso0: 0, total0: 0, pdh: None, pdh_tentou: false, disco_at: 0 } };
-        let mut st = Status { cpu: -1, gpu: -1, ram: -1, disk: -1, ..Default::default() };
+        let mut l = Leitor { wifi_at: 0, audio_at: 0, bt_at: 0, vol: None, uso: Uso::default() };
+        let mut st = Status { cpu: -1, gpu: -1, ram: -1, disk: -1, net_down: -1.0, net_up: -1.0, ..Default::default() };
         ler_status(&mut st, &mut l);
         *ST_LIDO.lock().unwrap() = Some(st);
         return;
@@ -890,8 +940,8 @@ fn pede_status() {
         let bar = s().bar.0 as isize;
         std::thread::spawn(move || {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let mut l = Leitor { wifi_at: 0, audio_at: 0, bt_at: 0, vol: None, uso: Uso { ocioso0: 0, total0: 0, pdh: None, pdh_tentou: false, disco_at: 0 } };
-            let mut st = Status { cpu: -1, gpu: -1, ram: -1, disk: -1, ..Default::default() };
+            let mut l = Leitor { wifi_at: 0, audio_at: 0, bt_at: 0, vol: None, uso: Uso::default() };
+            let mut st = Status { cpu: -1, gpu: -1, ram: -1, disk: -1, net_down: -1.0, net_up: -1.0, ..Default::default() };
             let ev = HANDLE(PEDIDO.load(Ordering::Relaxed) as *mut c_void);
             while WaitForSingleObject(ev, INFINITE) == WAIT_OBJECT_0 {
                 ler_status(&mut st, &mut l);
@@ -909,7 +959,7 @@ fn pede_status() {
     });
     // issue #44: o que ler do uso do sistema (os ajustes só são lidos aqui, na thread da interface)
     let b = |k: &str, v: i32| if shell::setting(k, "0") == "1" { v } else { 0 };
-    USO_QUER.store(b("barra_cpu", 1) | b("barra_gpu", 2) | b("barra_memoria", 4) | b("barra_disco", 8), Ordering::Relaxed);
+    USO_QUER.store(b("barra_cpu", 1) | b("barra_gpu", 2) | b("barra_memoria", 4) | b("barra_disco", 8) | b("barra_rede", 16), Ordering::Relaxed);
     unsafe {
         let _ = SetEvent(HANDLE(PEDIDO.load(Ordering::Relaxed) as *mut c_void));
     }
@@ -1431,9 +1481,7 @@ fn ia_rotulo() -> Option<(String, Option<f64>, bool)> {
     let pior = r.pior_pct();
     let taxa = r.taxa5();
     let nomeado = |nome: &str, v: f64| if estilo == "nomes" { format!("{} {}", tr(nome), pct(v)) } else { pct(v) };
-    let t = if estilo == "icone" {
-        String::new()
-    } else if q5.is_some() || qs.is_some() {
+    let t = if q5.is_some() || qs.is_some() {
         let mut partes = Vec::new();
         if let Some(v) = q5.filter(|_| shell::setting("barra_ia_5h", "1") == "1") {
             partes.push(nomeado("5 h", v));
@@ -1451,6 +1499,61 @@ fn ia_rotulo() -> Option<(String, Option<f64>, bool)> {
     let vivo = t.ends_with("/s");
     Some((t, pior, vivo))
 }
+struct IaItem {
+    sigla: &'static str,
+    titulo: String,
+    pct: Option<f64>,
+    valor: String,
+}
+fn ia_itens() -> Option<(Vec<IaItem>, bool)> {
+    use crate::ia_uso::{compacto, pct, ROT_5H, ROT_SEMANA};
+    let r = crate::ia_uso::resumo()?;
+    r.provedores().next()?;
+    let (q5, qs) = (r.cota(ROT_5H), r.cota(ROT_SEMANA));
+    let pior = r.pior_pct();
+    let taxa = r.taxa5();
+    let hoje: u64 = r.provedores().map(|p| p.hoje).sum();
+    let mut itens = Vec::new();
+    if let Some(v) = q5.filter(|_| shell::setting("barra_ia_5h", "1") == "1") {
+        itens.push(IaItem { sigla: "5h", titulo: tr("5 h"), pct: Some(v), valor: pct(v) });
+    }
+    if let Some(v) = qs.filter(|_| shell::setting("barra_ia_semana", "1") == "1") {
+        itens.push(IaItem { sigla: "wk", titulo: tr("Semana"), pct: Some(v), valor: pct(v) });
+    }
+    if itens.is_empty() {
+        if let Some(v) = pior {
+            itens.push(IaItem { sigla: "AI", titulo: tr("Limite"), pct: Some(v), valor: pct(v) });
+        } else if taxa > 0.0 {
+            itens.push(IaItem { sigla: "AI", titulo: "AI".to_string(), pct: None, valor: format!("{}/s", compacto(taxa)) });
+        } else {
+            let val = if hoje > 0 { compacto(hoje as f64) } else { "–".to_string() };
+            itens.push(IaItem { sigla: "AI", titulo: "AI".to_string(), pct: None, valor: val });
+        }
+    }
+    Some((itens, taxa > 0.0))
+}
+/// desenha o arco circular do anel de progresso de IA (do topo, no sentido horário)
+#[allow(clippy::too_many_arguments)]
+unsafe fn arco_ia(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, cx: f32, cy: f32, r: f32, sw: f32, p: f64) {
+    let fim = std::f32::consts::TAU * (p.min(100.0) / 100.0) as f32;
+    if fim >= std::f32::consts::TAU * 0.995 {
+        rt.DrawEllipse(&comum::ell(pt(cx, cy), r, r), br, sw, None);
+        return;
+    }
+    let n = (fim / 0.12).ceil().max(2.0) as usize;
+    let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 10.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0 };
+    let estilo = ui::d2d().CreateStrokeStyle(&props, None).ok();
+    if let Ok(g) = ui::d2d().CreatePathGeometry() {
+        if let Ok(sk) = g.Open() {
+            sk.BeginFigure(pt(cx, cy - r), D2D1_FIGURE_BEGIN_HOLLOW);
+            let pts: Vec<Ponto> = (1..=n).map(|i| fim * i as f32 / n as f32).map(|t| pt(cx + r * t.sin(), cy - r * t.cos())).collect();
+            sk.AddLines(&pts);
+            sk.EndFigure(D2D1_FIGURE_END_OPEN);
+            let _ = sk.Close();
+            rt.DrawGeometry(&g, br, sw, estilo.as_ref());
+        }
+    }
+}
 /// o anel do item de IA: cheio até a porcentagem (verde, âmbar ou vermelho pelo nível), com um ponto no meio enquanto
 /// tokens são gastos
 #[allow(clippy::too_many_arguments)]
@@ -1461,21 +1564,7 @@ unsafe fn anel_ia(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, cx: f32, cy
     if let Some(p) = pct.filter(|p| *p > 0.0) {
         let (cr, cg, cb) = crate::ia_painel::nivel(p);
         br.SetColor(&rgb(cr as i32, cg as i32, cb as i32, 1.0));
-        // do topo, no sentido horário
-        let fim = std::f32::consts::TAU * (p.min(100.0) / 100.0) as f32;
-        let n = (fim / 0.12).ceil().max(2.0) as usize;
-        let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 10.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0 };
-        let estilo = ui::d2d().CreateStrokeStyle(&props, None).ok();
-        if let Ok(g) = ui::d2d().CreatePathGeometry() {
-            if let Ok(sk) = g.Open() {
-                sk.BeginFigure(pt(cx, cy - r), D2D1_FIGURE_BEGIN_HOLLOW);
-                let pts: Vec<Ponto> = (1..=n).map(|i| fim * i as f32 / n as f32).map(|t| pt(cx + r * t.sin(), cy - r * t.cos())).collect();
-                sk.AddLines(&pts);
-                sk.EndFigure(D2D1_FIGURE_END_OPEN);
-                let _ = sk.Close();
-                rt.DrawGeometry(&g, br, sw, estilo.as_ref());
-            }
-        }
+        arco_ia(rt, br, cx, cy, r, sw, p);
     }
     if vivo {
         br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.94));
@@ -1908,17 +1997,32 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     // issue #44: uso do sistema, como os apps de monitor do Mac (o nome pequeno em cima e a porcentagem embaixo)
     {
         let usos = [("barra_cpu", "CPU", st.cpu), ("barra_gpu", "GPU", st.gpu), ("barra_memoria", "MEM", st.ram), ("barra_disco", "SSD", st.disk)];
-        let n = usos.iter().filter(|u| shell::setting(u.0, "0") == "1").count();
-        if n > 0 {
-            let tf_nome = ui::format(7.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-            let tf_valor = ui::format(10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-            let (cw, gap) = (30.0f32, 4.0f32);
-            let bx = slot(n as f32 * cw + (n - 1) as f32 * gap, Kind::Stats, 0, &mut r);
+        let tf_nome = ui::format(7.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let tf_valor = ui::format(10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        // rede: as duas linhas (↓ e ↑) em 9 pt, para caber na altura da barra; a largura vem do maior texto possível
+        let tf_rede = ui::format(9.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let mut ligados: Vec<(f32, Option<(&str, i32)>)> = usos.iter().filter(|u| shell::setting(u.0, "0") == "1").map(|u| (30.0f32, Some((u.1, u.2)))).collect();
+        // rede: uma célula com a entrada (↓) em cima e a saída (↑) embaixo
+        if shell::setting("barra_rede", "0") == "1" {
+            ligados.push((ui::text_width(&tf_rede, "↓ 999.9M") + 2.0, None));
+        }
+        if !ligados.is_empty() {
+            let gap = 4.0f32;
+            let total: f32 = ligados.iter().map(|l| l.0).sum::<f32>() + gap * (ligados.len() - 1) as f32;
+            let bx = slot(total, Kind::Stats, 0, &mut r);
             let (mut ux, cy) = (bx.left, hh / 2.0);
-            for u in usos.iter().filter(|u| shell::setting(u.0, "0") == "1") {
-                let val = if u.2 < 0 { "–".to_string() } else { format!("{}%", u.2) };
-                txt(rt, &tr(u.1), &tf_nome, rf(ux - 4.0, cy - 10.5, ux + cw + 4.0, cy), &br);
-                txt(rt, &val, &tf_valor, rf(ux - 4.0, cy - 2.5, ux + cw + 4.0, cy + 11.0), &br);
+            for (cw, uso) in &ligados {
+                match uso {
+                    Some((nome, pct)) => {
+                        let val = if *pct < 0 { "–".to_string() } else { format!("{}%", pct) };
+                        txt(rt, &tr(nome), &tf_nome, rf(ux - 4.0, cy - 10.5, ux + cw + 4.0, cy), &br);
+                        txt(rt, &val, &tf_valor, rf(ux - 4.0, cy - 2.5, ux + cw + 4.0, cy + 11.0), &br);
+                    }
+                    None => {
+                        txt(rt, &format!("↓ {}", taxa(st.net_down)), &tf_rede, rf(ux - 4.0, cy - 12.0, ux + cw + 4.0, cy), &br);
+                        txt(rt, &format!("↑ {}", taxa(st.net_up)), &tf_rede, rf(ux - 4.0, cy, ux + cw + 4.0, cy + 12.0), &br);
+                    }
+                }
                 ux += cw + gap;
             }
         }
@@ -1939,9 +2043,89 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         }
     }
     // uso de IA (barra_ia, desligado por padrão): o anel cheio até o limite mais perto de acabar e o rótulo escolhido
-    // nos Ajustes; só aparece com logs de algum provedor
+    // nos Ajustes, ou os estilos compactos (anel de progresso, barra de progresso, só texto); só aparece com logs
     if crate::ia_uso::ligado() {
-        if let Some((t, pior, vivo)) = ia_rotulo() {
+        let ia_est = shell::setting("barra_ia_estilo", "nomes");
+        if matches!(ia_est.as_str(), "anel" | "barra" | "texto") {
+            if let Some((itens, vivo)) = ia_itens() {
+                let tf_ring = ui::format(6.8, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let tf_lbl = ui::format(8.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let tf_val = ui::format(9.5, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let (ring_d, ring_rad, bar_w, gap) = (17.0f32, 7.5f32, 30.0f32, 5.0f32);
+                let widths: Vec<f32> = itens
+                    .iter()
+                    .map(|it| {
+                        let lw = ui::text_width(&tf_lbl, &it.titulo);
+                        match ia_est.as_str() {
+                            "anel" => ring_d,
+                            "barra" => bar_w.max(lw + 2.0),
+                            _ => ui::text_width(&tf_val, &it.valor).max(lw).max(24.0) + 2.0,
+                        }
+                    })
+                    .collect();
+                let total_w: f32 = widths.iter().sum::<f32>() + (itens.len().saturating_sub(1)) as f32 * gap;
+                let bx = slot(total_w, Kind::Ia, 0, &mut r);
+                let fg = fg_or_lit();
+                let cy = hh / 2.0;
+                let mut ux = bx.left;
+                for (i, (it, &cw)) in itens.iter().zip(widths.iter()).enumerate() {
+                    let prog_col = match it.pct {
+                        Some(p) => {
+                            let (cr, cg, cb) = crate::ia_painel::nivel(p);
+                            rgb(cr as i32, cg as i32, cb as i32, 1.0)
+                        }
+                        None => fg,
+                    };
+                    match ia_est.as_str() {
+                        "anel" => {
+                            let rcx = ux + cw / 2.0;
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.24));
+                            rt.DrawEllipse(&comum::ell(pt(rcx, cy), ring_rad, ring_rad), &br, 1.65, None);
+                            match it.pct {
+                                Some(p) if p > 0.0 => {
+                                    br.SetColor(&prog_col);
+                                    arco_ia(rt, &br, rcx, cy, ring_rad, 1.65, p);
+                                }
+                                None if vivo => {
+                                    br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.72));
+                                    arco_ia(rt, &br, rcx, cy, ring_rad, 1.65, 25.0);
+                                }
+                                _ => {}
+                            }
+                            br.SetColor(&fg);
+                            txt(rt, it.sigla, &tf_ring, rf(rcx - ring_rad, cy - ring_rad, rcx + ring_rad, cy + ring_rad), &br);
+                        }
+                        "barra" => {
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.85));
+                            txt(rt, &it.titulo, &tf_lbl, rf(ux - 2.0, cy - 9.5, ux + cw + 2.0, cy), &br);
+                            let (by, bh) = (cy + 1.5, 4.2f32);
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.24));
+                            rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + cw, by + bh), bh / 2.0, bh / 2.0), &br);
+                            match it.pct {
+                                Some(p) if p > 0.0 => {
+                                    let fw = (cw * (p.min(100.0) / 100.0) as f32).max(bh);
+                                    br.SetColor(&prog_col);
+                                    rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + fw, by + bh), bh / 2.0, bh / 2.0), &br);
+                                }
+                                None if vivo => {
+                                    let fw = (cw * 0.35).max(bh);
+                                    br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.75));
+                                    rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + fw, by + bh), bh / 2.0, bh / 2.0), &br);
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.78));
+                            txt(rt, &it.titulo, &tf_lbl, rf(ux - 2.0, cy - 9.5, ux + cw + 2.0, cy), &br);
+                            br.SetColor(&prog_col);
+                            txt(rt, &it.valor, &tf_val, rf(ux - 2.0, cy - 2.0, ux + cw + 2.0, cy + 10.0), &br);
+                        }
+                    }
+                    ux += cw + if i + 1 < itens.len() { gap } else { 0.0 };
+                }
+            }
+        } else if let Some((t, pior, vivo)) = ia_rotulo() {
             let tw = if t.is_empty() { 0.0 } else { ui::text_width(&tf_n, &t) + 5.0 };
             let bx = slot(14.0 + tw, Kind::Ia, 0, &mut r);
             let fg = fg_or_lit();
@@ -2214,6 +2398,8 @@ fn logo_menu() -> Vec<Item> {
         it(&tr("Bloquear Tela"), 107),
         it(&format!("{}{}…", tr("Encerrar Sessão de "), from_w(&user)), 108),
         sep(),
+        // reinicia só o WacOS (barra, Dock, mesa, vidro), não o PC: o mesmo "ShellReiniciar" do Ajustes e da atualização
+        it(&tr("Reiniciar o WacOS"), 111),
         it(&tr("Sair do Shell (voltar à barra do Windows)"), 109),
     ]
 }
@@ -2301,6 +2487,10 @@ fn run(id: i32, app: Option<&mut App>) {
                 let _ = ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0));
             }), icone_pc()),
             109 => crate::quit("menu do logo"),
+            111 => {
+                // a janela de mensagens deste Shell trata o ShellReiniciar: abre o Shell novo e só então sai
+                let _ = PostMessageW(shell::msg_wnd(), reg_msg("ShellReiniciar"), WPARAM(0), LPARAM(0));
+            }
             200 => {
                 // issue #548: o Sobre do Finder (e dos apps do WacOS) abria as Propriedades do Windows do .exe, uma
                 // folha que ficava presa na tela. Agora é um aviso próprio com o ícone, o nome e a versão do WacOS
@@ -3087,8 +3277,26 @@ fn lp_dip(h: HWND, l: LPARAM) -> Ponto {
     let sc = ui::scale(h);
     pt(get_x_lparam(l) as f32 / sc, get_y_lparam(l) as f32 / sc)
 }
+/// imersivo com a barra revelada por cima da maximizada (issue #254): o que não é item da barra deixa o clique
+/// chegar na barra de título do app embaixo, em vez de o vazio da barra engolir o clique
+fn clique_passa(h: HWND, l: LPARAM) -> bool {
+    if !imersivo() || !s().revelada || s().open >= 0 || ctxmenu::is_open() {
+        return false;
+    }
+    if s().max_mon != unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) } {
+        return false;
+    }
+    let mut sp = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+    unsafe {
+        let _ = ScreenToClient(h, &mut sp);
+    }
+    let sc = ui::scale(h);
+    let p = pt(sp.x as f32 / sc, sp.y as f32 / sc);
+    !s().state.get(&(h.0 as isize)).is_some_and(|b| b.hits.iter().any(|t| p.x >= t.r.left && p.x < t.r.right && p.y >= t.r.top && p.y < t.r.bottom))
+}
 unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     match m {
+        WM_NCHITTEST if clique_passa(h, l) => return LRESULT(HTTRANSPARENT as isize),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             BeginPaint(h, &mut ps);
@@ -3274,7 +3482,7 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                     continue;
                 }
                 s().trocando = true;
-                ctxmenu::close();
+                ctxmenu::close_para_trocar();
                 let (cx, cy) = (((t.r.left + t.r.right) / 2.0 * sc).round() as i32, ((t.r.top + t.r.bottom) / 2.0 * sc).round() as i32);
                 let _ = PostMessageW(h, WM_LBUTTONDOWN, WPARAM(1), makelparam(cx, cy));
                 break;
@@ -3358,6 +3566,7 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             if l.0 != 0 && PCWSTR(l.0 as *const u16).to_string().unwrap_or_default().eq_ignore_ascii_case("ImmersiveColorSet") {
                 apply_theme();
                 crate::dock::apply_theme();
+                crate::principal::dynamic_wallpaper(); // papel de parede dinâmico segue o tema na hora
             }
         }
         WM_DPICHANGED | WM_DISPLAYCHANGE => {
@@ -3506,6 +3715,7 @@ pub fn set_maximizada(fg: HWND) {
             return;
         }
         s().max_mon = mon;
+        crate::apply_work_area(); // a reserva do topo muda com a barra aparecendo/sumindo neste monitor
         if !s().fs_on {
             revela_agora(mon.0.is_null());
         }
@@ -3720,7 +3930,12 @@ fn all_monitors() -> bool {
 pub fn reserved_on(mon: HMONITOR) -> i32 {
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let prim = unsafe { GetMonitorInfoW(mon, &mut mi).as_bool() } && mi.dwFlags & MONITORINFOF_PRIMARY != 0;
-    if desligada() || embaixo() || ocultar() || imersivo() {
+    if desligada() || embaixo() || ocultar() {
+        return 0;
+    }
+    // modo imersivo (issue #254): a barra só está escondida no monitor da janela maximizada na frente. Sem ela
+    // (mesa, outros monitores) a barra aparece e o topo continua reservado, senão widgets e ícones sobem por baixo dela
+    if imersivo() && !s().max_mon.0.is_null() && s().max_mon == mon {
         return 0;
     }
     if prim {
@@ -3935,7 +4150,10 @@ pub fn update() {
             if desktop {
                 s().finder_active = true;
                 s().fg = HWND::default();
-            } else if fg != s().fg {
+            } else if fg != s().fg && !IsIconic(fg).as_bool() {
+                // uma janela minimizada nunca é o app ativo: o Windows pode dar o foco a uma por um instante
+                // quando uma janela nossa se esconde (Launchpad fecha sem devolver o foco à mesa) e a barra
+                // piscava o nome dela (bug 3)
                 s().fg = fg;
                 s().finder_active = apps::of_window(fg).is_some_and(|a| a.finder);
             }

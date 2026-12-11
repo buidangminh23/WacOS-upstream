@@ -136,7 +136,7 @@ const EXCLUDED_EXE: &[&str] = &[
     // NVIDIA App e Painel de Controle NVIDIA (issue #423): a janela travava sem mover e o painel ficava instável
     "nvidia app.exe", "nvcplui.exe",
     "explorer.exe", "dwm.exe", "shell.exe", "arquivos.exe", "ajustes.exe", "monitoratividade.exe", "terminal.exe", "calculadora.exe", "notas.exe",
-    "wacosshell.exe", "wacosfinder.exe", "wacossettings.exe", "wacosactivitymonitor.exe", "wacosterminal.exe", "wacoscalculator.exe", "wacosnotes.exe", "wacoswindow32host.exe", "searchhost.exe", "startmenuexperiencehost.exe",
+    "wacosshell.exe", "wacosfinder.exe", "wacossettings.exe", "wacosactivitymonitor.exe", "wacosterminal.exe", "wacoscalculator.exe", "wacosnotes.exe", "wacoswindow32host.exe", "searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe",
     "snippingtool.exe", "screenclippinghost.exe", // Ferramenta de Captura (gravação de tela parava)
     "applicationframehost.exe", "textinputhost.exe", "lockapp.exe", "shellexperiencehost.exe", "systemsettings.exe", "taskmgr.exe",
     "steam.exe", "steamwebhelper.exe", "gameoverlayui.exe", "battle.net.exe", "agent.exe", "eadesktop.exe", "eabackgroundservice.exe",
@@ -426,12 +426,17 @@ fn candidate(h: HWND) -> i32 {
         let _ = GetWindowRect(h, &mut wr);
         let mut c = POINT::default();
         let _ = ClientToScreen(h, &mut c);
-        if st.contains(WS_CAPTION) && c.y - wr.top >= 18 {
+        let cls = class_of(h);
+        // com o ajuste "botões do Mac em apps com barra própria" ligado, as famílias de jogos::classe_barra_propria
+        // (Bloco de Notas, Office, Firefox, WinUI 3) contam como barra própria mesmo com WS_CAPTION: o atalho da
+        // barra do Windows abaixo as pegava antes e o ajuste nunca as alcançava
+        if st.contains(WS_CAPTION) && c.y - wr.top >= 18
+            && !(shell::setting("barra_mac_propria", "0") == "1" && jogos::classe_barra_propria(&cls))
+        {
             return 1; // barra de título do Windows (a DLL confere de novo, com o DPI do programa)
         }
         // barra própria (Chrome, Discord, Electron; e as famílias de jogos::classe_barra_propria: WinUI 3,
         // Bloco de Notas, Office, Firefox/Zen)
-        let cls = class_of(h);
         if cls == "MozillaDialogClass" && !ex.contains(WS_EX_NOACTIVATE) && !ex.contains(WS_EX_TOPMOST) && wr.right - wr.left >= 400 && wr.bottom - wr.top >= 300 {
             return 2; // Zen Settings (dialogo com barra própria, resizable=no)
         }
@@ -671,7 +676,13 @@ unsafe extern "system" fn undo_cb(h: HWND, l: LPARAM) -> BOOL {
 }
 unsafe extern "system" fn undo_send_cb(h: HWND, l: LPARAM) -> BOOL {
     if !GetPropW(h, w!("MacJanela")).is_invalid() || !GetPropW(h, w!("MacJanelaLeve")).is_invalid() || !GetPropW(h, w!("WacOSZoomWindow")).is_invalid() {
-        let _ = SendMessageTimeoutW(h, l.0 as u32, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 300, None);
+        let r = SendMessageTimeoutW(h, l.0 as u32, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 300, None);
+        // um programa ocupado não respondia a tempo e ficava com os botões do Mac depois de o WacOS fechar: o pedido fica
+        // na fila dele (a DLL continua carregada lá) e é atendido quando ele voltar
+        if r.0 == 0 {
+            let _ = PostMessageW(h, l.0 as u32, WPARAM(0), LPARAM(0));
+            log!("janelas: uma janela não respondeu ao desfazer a barra: pedido deixado na fila dela");
+        }
     }
     TRUE
 }
