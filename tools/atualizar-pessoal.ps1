@@ -74,9 +74,9 @@ if ($daUpstream.Count) {
 
 Anota 'building (several minutes)...'
 $blog = Join-Path (Split-Path $registro) 'build.log'
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $construcao 'rust-teste\build-rust.ps1') -Unica *> $blog
+$codigo = & { $ErrorActionPreference = 'Continue'; & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $construcao 'rust-teste\build-rust.ps1') -Unica *> $blog; $LASTEXITCODE }
 $dist = Join-Path $construcao 'rust-teste\dist\WacOS-Unica'
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $dist 'bin\WacOSShell.exe'))) { Erro "the build failed; see $blog. Nothing was installed" }
+if ($codigo -ne 0 -or -not (Test-Path (Join-Path $dist 'bin\WacOSShell.exe'))) { Erro "the build failed; see $blog. Nothing was installed" }
 
 New-Item -ItemType Directory -Force (Join-Path $dist 'tools') | Out-Null
 Get-ChildItem (Join-Path $instalacao 'tools') -File | ForEach-Object {
@@ -96,9 +96,9 @@ robocopy (Join-Path $instalacao 'bin') $backup /E /NFL /NDL /NJH /NJS /NP | Out-
 Get-ChildItem $instalacao -Directory -Filter 'bin.bak-*' | Sort-Object Name -Descending | Select-Object -Skip 2 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
 Anota 'installing (WacOS closes and opens again)...'
-Get-Process WacOSShell -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process WacOSShell, WacOSSetup -ErrorAction SilentlyContinue | Stop-Process -Force
 for ($i = 0; $i -lt 20 -and (Get-Process WacOSShell -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
-try { & (Join-Path $dist 'instalar.ps1') -Atualizar -Silencioso } catch { Anota "installer: $($_.Exception.Message)" }
+try { & { $ErrorActionPreference = 'Continue'; & (Join-Path $dist 'instalar.ps1') -Atualizar -Silencioso } } catch { Anota "installer: $($_.Exception.Message)" }
 if (-not (Get-Process WacOSShell -ErrorAction SilentlyContinue)) {
     try { Start-ScheduledTask -TaskName WacOS } catch { Start-Process (Join-Path $instalacao 'bin\WacOSShell.exe') }
 }
