@@ -43,11 +43,15 @@ $tag = ''
 try { $tag = (GitOk -C $repo describe --tags --abbrev=0 upstream/main | Select-Object -First 1).Trim() } catch { }
 if (-not $daUpstream.Count -and -not $doRamo.Count) { $out.Add("novo=$atual"); Fim 'WacOS is up to date (personal build).' }
 
-$novo = if ($daUpstream.Count -and $tag) { "$tag + personal" } elseif ($daUpstream.Count) { 'upstream + personal' } else { "$ramo (newer)" }
+$up = (GitOk -C $repo rev-parse --short upstream/main | Select-Object -First 1).Trim()
+$orig = (GitOk -C $repo rev-parse --short "origin/$ramo" | Select-Object -First 1).Trim()
+$novo = if ($daUpstream.Count) { "$(if ($tag) { $tag } else { 'upstream' }) $up + personal" } else { "$ramo $orig" }
 $out.Add("novo=$novo")
 foreach ($m in (@($daUpstream) + @($doRamo) | Select-Object -First 40)) { $out.Add("commit=$m") }
 if ($Verificar) { Fim '' }
 
+$trava = New-Object Threading.Mutex($false, 'Local\WacOSAtualizarPessoal')
+if (-not $trava.WaitOne(0)) { Fim 'Another WacOS update is already running.' }
 Anota "updating $atual -> $novo ($($daUpstream.Count) new upstream commits, $($doRamo.Count) on $ramo)"
 try {
     if (-not (Test-Path (Join-Path $construcao '.git'))) {
@@ -64,10 +68,10 @@ try {
 
 if ($daUpstream.Count) {
     Anota 'merging the new public release into your branch...'
-    $m = & { $ErrorActionPreference = 'Continue'; GitOk -C $construcao -c user.name='WacOS updater' -c user.email='wacos-updater@localhost' merge --no-edit upstream/main 2>&1 }
+    $m = & { $ErrorActionPreference = 'Continue'; git -C $construcao -c user.name='WacOS updater' -c user.email='wacos-updater@localhost' merge --no-edit upstream/main 2>&1 }
     if ($LASTEXITCODE -ne 0) {
-        $conflitos = @(& { $ErrorActionPreference = 'Continue'; GitOk -C $construcao diff --name-only --diff-filter=U 2>&1 })
-        & { $ErrorActionPreference = 'Continue'; GitOk -C $construcao merge --abort 2>&1 } | Out-Null
+        $conflitos = @(& { $ErrorActionPreference = 'Continue'; git -C $construcao diff --name-only --diff-filter=U 2>&1 })
+        & { $ErrorActionPreference = 'Continue'; git -C $construcao merge --abort 2>&1 } | Out-Null
         Erro "the new release conflicts with your changes in: $($conflitos -join ', '). Nothing was installed; merge upstream/main into $ramo by hand"
     }
 }
@@ -96,11 +100,18 @@ robocopy (Join-Path $instalacao 'bin') $backup /E /NFL /NDL /NJH /NJS /NP | Out-
 Get-ChildItem $instalacao -Directory -Filter 'bin.bak-*' | Sort-Object Name -Descending | Select-Object -Skip 2 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 
 Anota 'installing (WacOS closes and opens again)...'
+$etapa = Join-Path (Split-Path $registro) 'instalar-etapa.ps1'
+$instalador = Join-Path $dist 'instalar.ps1'
+$shellExe = Join-Path $instalacao 'bin\WacOSShell.exe'
+@"
+`$ErrorActionPreference = 'Continue'
 Get-Process WacOSShell, WacOSSetup -ErrorAction SilentlyContinue | Stop-Process -Force
-for ($i = 0; $i -lt 20 -and (Get-Process WacOSShell -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
-try { & { $ErrorActionPreference = 'Continue'; & (Join-Path $dist 'instalar.ps1') -Atualizar -Silencioso } } catch { Anota "installer: $($_.Exception.Message)" }
-if (-not (Get-Process WacOSShell -ErrorAction SilentlyContinue)) {
-    try { Start-ScheduledTask -TaskName WacOS } catch { Start-Process (Join-Path $instalacao 'bin\WacOSShell.exe') }
-}
+for (`$i = 0; `$i -lt 20 -and (Get-Process WacOSShell -ErrorAction SilentlyContinue); `$i++) { Start-Sleep -Milliseconds 500 }
+try { & '$instalador' -Atualizar -Silencioso } catch { Add-Content -Encoding utf8 '$registro' "installer: `$(`$_.Exception.Message)" }
+if (-not (Get-Process WacOSShell -ErrorAction SilentlyContinue)) { try { Start-ScheduledTask -TaskName WacOS } catch { Start-Process '$shellExe' } }
+"@ | Set-Content -Encoding utf8 $etapa
+$proc = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$etapa`"" }
+if ($proc.ReturnValue -ne 0) { Erro "could not start the install step (Win32_Process.Create $($proc.ReturnValue))" }
+for ($i = 0; $i -lt 600 -and (Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
 $v = @(Get-Content $vf)
 Fim "Done: WacOS $($v[0]) installed with your changes."
