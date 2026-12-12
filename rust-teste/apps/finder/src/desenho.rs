@@ -380,18 +380,28 @@ pub fn png_pixels(file: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
         cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
         let (mut w_, mut h) = (0, 0);
         cv.GetSize(&mut w_, &mut h).ok()?;
-        let mut px = vec![0u8; (w_ * h * 4) as usize];
+        let pixels = w_.checked_mul(h)?;
+        if pixels == 0 || pixels > 4096 * 4096 {
+            return None;
+        }
+        let mut px = vec![0u8; pixels as usize * 4];
         cv.CopyPixels(std::ptr::null(), w_ * 4, &mut px).ok()?;
         Some((w_, h, px))
     }
 }
-/// bitmap de um PNG do pacote (icones\<pasta>\<nome>.png), guardado por alvo de desenho
+const SIDEBAR_DIR: &str = "finder-sidebar";
+
 fn pack_bitmap(rt: &ID2D1RenderTarget, dir: &str, name: &str) -> Option<ID2D1Bitmap> {
     let key = format!("{dir}\\{name}");
     if let Some(b) = s().pack_bmps.get(&key) {
         return b.clone();
     }
-    let file = install_dir().join("icones").join(dir).join(format!("{name}.png"));
+    let folder = if dir == SIDEBAR_DIR {
+        comum::ajustes::caminho_padrao()?.with_file_name(dir)
+    } else {
+        install_dir().join("icones").join(dir)
+    };
+    let file = folder.join(format!("{name}.png"));
     let b = png_pixels(&file).and_then(|(w_, h, px)| unsafe { bitmap_bgra(rt, w_, h, &px) });
     s().pack_bmps.insert(key, b.clone());
     b
@@ -690,42 +700,36 @@ unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32, 
     true
 }
 unsafe fn draw_sidebar_symbol(rt: &ID2D1RenderTarget, b: &ID2D1Brush, entry: &SideEntry, cx: f32, cy: f32) -> bool {
-    let point = |x, y| pt(cx + x, cy + y);
-    let rounded = |x1, y1, x2, y2, radius| {
-        rt.DrawRoundedRectangle(&rr(rf(cx + x1, cy + y1, cx + x2, cy + y2), radius, radius), b, 1.3, round_stroke().as_ref());
-    };
-    let segment = |x1, y1, x2, y2| line(rt, b, cx + x1, cy + y1, cx + x2, cy + y2, 1.3);
-    match entry.glyph {
-        0xE71D => {
-            for (x, y) in [(-7.5, -7.5), (1.0, -7.5), (-7.5, 1.0), (1.0, 1.0)] {
-                rounded(x, y, x + 6.5, y + 6.5, 1.4);
-            }
-        }
-        0xE7F4 if entry.tag != VIEW_COMPUTER => {
-            rounded(-8.0, -6.0, 8.0, 6.0, 2.0);
-            segment(-7.5, 2.0, 7.5, 2.0);
-        }
-        0xE896 => {
-            rt.DrawEllipse(&ell(point(0.0, 0.0), 7.8, 7.8), b, 1.35, None);
-            segment(0.0, -4.0, 0.0, 4.0);
-            polyline(rt, b, &[point(-3.0, 1.0), point(0.0, 4.0), point(3.0, 1.0)], 1.3, false);
-        }
-        0xEDA2 | 0xE88E => {
-            rounded(-8.0, 0.0, 8.0, 5.5, 1.7);
-            polyline(rt, b, &[point(-7.7, 1.1), point(-4.7, -5.5), point(4.7, -5.5), point(7.7, 1.1)], 1.3, false);
-            rt.FillEllipse(&ell(point(4.8, 2.8), 0.8, 0.8), b);
-            if entry.glyph == 0xEDA2 {
-                segment(-5.0, 2.8, -1.0, 2.8);
-            }
-        }
-        0xE968 => {
-            for y in [-7.0, 1.0] {
-                rounded(-7.0, y, 7.0, y + 6.0, 1.5);
-                rt.FillEllipse(&ell(point(3.8, y + 3.0), 0.8, 0.8), b);
-            }
-        }
+    let name = match entry.glyph {
+        0xE823 => "recents",
+        0xE71D => "applications",
+        0xE7F4 if entry.tag == VIEW_COMPUTER => "computer",
+        0xE7F4 => "desktop",
+        0xE8A5 => "documents",
+        0xE896 => "downloads",
+        0xE91B => "pictures",
+        0xE8D6 => "music",
+        0xE714 => "movies",
+        0xE80F => "home",
+        0xE753 if entry.cloud == 2 => "icloud",
+        0xEDA2 => "internal-drive",
+        0xE88E => "external-drive",
+        0xE968 => "remote-drive",
+        0xE8B7 => "folder",
         _ => return false,
-    }
+    };
+    let Some(mask) = pack_bitmap(rt, SIDEBAR_DIR, name) else { return false };
+    let size = mask.GetPixelSize();
+    let scale = 24.0 / size.width.max(size.height) as f32;
+    let (w, h) = (size.width as f32 * scale, size.height as f32 * scale);
+    let dpi = s().scale;
+    let left = ((cx - w / 2.0) * dpi).round() / dpi;
+    let top = ((cy - h / 2.0) * dpi).round() / dpi;
+    let dest = rf(left, top, left + w, top + h);
+    let old = rt.GetAntialiasMode();
+    rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    rt.FillOpacityMask(&mask, b, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, Some(&dest), None);
+    rt.SetAntialiasMode(old);
     true
 }
 pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1SolidColorBrush) {
@@ -759,8 +763,9 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
     }
     let leo_side = !tahoe && crate::leopard_theme();
     let dark = s().dark;
-    let icon_accent = crate::accent(dark);
-    let icon_neutral = col(pal.text.r, pal.text.g, pal.text.b, if dark { 0.72 } else { 0.70 });
+    let blue = tahoe && dark && matches!(crate::tema().accent.as_str(), "" | "azul");
+    let icon_accent = if blue { rgb(16, 165, 255, 1.0) } else { crate::accent(dark) };
+    let icon_neutral = if dark { rgb(196, 195, 197, 1.0) } else { col(pal.text.r, pal.text.g, pal.text.b, 0.70) };
     let modern_glyph = s().f.side_glyph.clone();
     let (side_f, hdr_f) = (s().f.side.clone(), s().f.side_hdr.clone());
     for k in 0..s().side.len() {
@@ -836,7 +841,14 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             b.SetColor(&crate::rgb_u32(e.tag_color));
             rt.FillEllipse(&ell(pt(24.7 + dx, cy), 5.0, 5.0), b);
         } else {
-            b.SetColor(&if tahoe && e.fav < 0 { icon_neutral } else { icon_accent });
+            let color = if tahoe && (e.fav < 0 || e.glyph == 0xE80F) {
+                icon_neutral
+            } else if blue && cur {
+                rgb(45, 179, 255, 1.0)
+            } else {
+                icon_accent
+            };
+            b.SetColor(&color);
             let pasta = [0xE7F4, 0xE8A5, 0xE896, 0xE91B, 0xE8D6, 0xE714, 0xE80F, 0xE8B7].contains(&e.glyph);
             let leo_icon = if leo_side {
                 Some(if e.tag == VIEW_COMPUTER {
