@@ -651,7 +651,7 @@ pub fn side_panel_r() -> f32 {
     19.0
 }
 /// PR #343: os ícones do Google Drive e do OneDrive (traço fino, como os outros da barra lateral), em SVG
-unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32) -> bool {
+unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32, modern: bool) -> bool {
     const GOOGLE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3897FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M 8.28,5.03 Q 8.90,3.95 10.15,3.95 L 13.85,3.95 Q 15.10,3.95 15.72,5.03 L 20.68,13.61 Q 21.30,14.69 20.68,15.77 L 18.82,18.98 Q 18.20,20.06 16.95,20.06 L 7.05,20.06 Q 5.80,20.06 5.18,18.98 L 3.32,15.77 Q 2.70,14.69 3.32,13.61 Z"/><path d="M 9.06,4.22 L 15.10,14.69"/><path d="M 5.96,19.79 L 12.00,9.32"/><path d="M 20.99,14.69 L 8.90,14.69"/></svg>"##;
     const ONEDRIVE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3897FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M 6.45,18.40 A 4.45,4.45 0 1,1 6.69,9.51 A 5.75,5.75 0 0,1 17.83,11.02 A 3.70,3.70 0 1,1 18.25,18.40 Z"/><path d="M 6.69,9.51 Q 8.19,9.59 21.32,16.77"/><path d="M 2.94,16.69 Q 16.34,11.19 17.83,11.02"/></svg>"##;
     if cloud != 1 && cloud != 3 {
@@ -681,12 +681,51 @@ unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32) 
     let mut old = Default::default();
     rt.GetTransform(&mut old);
     // a largura visível dos dois SVGs igual à dos outros símbolos da barra lateral
-    let k = if google { 0.72 } else { 0.67 };
+    let k = if google { 0.72 } else { 0.67 } + if modern { 0.14 } else { 0.0 };
     let half = 12.0 * k;
     let m = comum::windows::Foundation::Numerics::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx - half, M32: cy - half };
     rt.SetTransform(&(m * old));
     dc5.DrawSvgDocument(&doc);
     rt.SetTransform(&old);
+    true
+}
+unsafe fn draw_sidebar_symbol(rt: &ID2D1RenderTarget, b: &ID2D1Brush, entry: &SideEntry, cx: f32, cy: f32) -> bool {
+    let point = |x, y| pt(cx + x, cy + y);
+    let rounded = |x1, y1, x2, y2, radius| {
+        rt.DrawRoundedRectangle(&rr(rf(cx + x1, cy + y1, cx + x2, cy + y2), radius, radius), b, 1.3, round_stroke().as_ref());
+    };
+    let segment = |x1, y1, x2, y2| line(rt, b, cx + x1, cy + y1, cx + x2, cy + y2, 1.3);
+    match entry.glyph {
+        0xE71D => {
+            for (x, y) in [(-7.5, -7.5), (1.0, -7.5), (-7.5, 1.0), (1.0, 1.0)] {
+                rounded(x, y, x + 6.5, y + 6.5, 1.4);
+            }
+        }
+        0xE7F4 if entry.tag != VIEW_COMPUTER => {
+            rounded(-8.0, -6.0, 8.0, 6.0, 2.0);
+            segment(-7.5, 2.0, 7.5, 2.0);
+        }
+        0xE896 => {
+            rt.DrawEllipse(&ell(point(0.0, 0.0), 7.8, 7.8), b, 1.35, None);
+            segment(0.0, -4.0, 0.0, 4.0);
+            polyline(rt, b, &[point(-3.0, 1.0), point(0.0, 4.0), point(3.0, 1.0)], 1.3, false);
+        }
+        0xEDA2 | 0xE88E => {
+            rounded(-8.0, 0.0, 8.0, 5.5, 1.7);
+            polyline(rt, b, &[point(-7.7, 1.1), point(-4.7, -5.5), point(4.7, -5.5), point(7.7, 1.1)], 1.3, false);
+            rt.FillEllipse(&ell(point(4.8, 2.8), 0.8, 0.8), b);
+            if entry.glyph == 0xEDA2 {
+                segment(-5.0, 2.8, -1.0, 2.8);
+            }
+        }
+        0xE968 => {
+            for y in [-7.0, 1.0] {
+                rounded(-7.0, y, 7.0, y + 6.0, 1.5);
+                rt.FillEllipse(&ell(point(3.8, y + 3.0), 0.8, 0.8), b);
+            }
+        }
+        _ => return false,
+    }
     true
 }
 pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1SolidColorBrush) {
@@ -720,6 +759,9 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
     }
     let leo_side = !tahoe && crate::leopard_theme();
     let dark = s().dark;
+    let icon_accent = crate::accent(dark);
+    let icon_neutral = col(pal.text.r, pal.text.g, pal.text.b, if dark { 0.72 } else { 0.70 });
+    let modern_glyph = s().f.side_glyph.clone();
     let (side_f, hdr_f) = (s().f.side.clone(), s().f.side_hdr.clone());
     for k in 0..s().side.len() {
         let e = s().side[k].clone();
@@ -794,8 +836,7 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             b.SetColor(&crate::rgb_u32(e.tag_color));
             rt.FillEllipse(&ell(pt(24.7 + dx, cy), 5.0, 5.0), b);
         } else {
-            // os ícones da barra lateral na cor de destaque, mais clara no escuro, como no Mac
-            b.SetColor(&crate::accent(dark));
+            b.SetColor(&if tahoe && e.fav < 0 { icon_neutral } else { icon_accent });
             let pasta = [0xE7F4, 0xE8A5, 0xE896, 0xE91B, 0xE8D6, 0xE714, 0xE80F, 0xE8B7].contains(&e.glyph);
             let leo_icon = if leo_side {
                 Some(if e.tag == VIEW_COMPUTER {
@@ -827,7 +868,8 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
                 None
             };
             let ib = rf(16.7 + dx, cy - 8.0, 32.7 + dx, cy + 8.0);
-            if draw_cloud_brand(rt, e.cloud, 24.7 + dx, cy) {
+            let cx = 24.7 + dx;
+            if draw_cloud_brand(rt, e.cloud, cx, cy, tahoe) || (tahoe && draw_sidebar_symbol(rt, &bb, &e, cx, cy)) {
             } else if leo_icon.map(|n| draw_leo_png(rt, n, ib)).unwrap_or(false) {
             } else if leo_side && pasta {
                 draw_folder(rt, ib, if e.glyph == 0xE8B7 { 0 } else { e.glyph }, b);
@@ -835,7 +877,8 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
                 if leo_side {
                     b.SetColor(&if cur { col(1.0, 1.0, 1.0, 1.0) } else { rgb(96, 110, 128, 1.0) });
                 }
-                draw_glyph(rt, e.glyph, rf(15.7 + dx, y, 33.7 + dx, y + srh), &bb, None);
+                let half = if tahoe { 10.0 } else { 9.0 };
+                draw_glyph(rt, e.glyph, rf(cx - half, y, cx + half, y + srh), &bb, tahoe.then_some(&modern_glyph));
             }
         }
         b.SetColor(&if tahoe && cur {
