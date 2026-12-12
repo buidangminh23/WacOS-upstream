@@ -396,13 +396,17 @@ fn pack_bitmap(rt: &ID2D1RenderTarget, dir: &str, name: &str) -> Option<ID2D1Bit
     if let Some(b) = s().pack_bmps.get(&key) {
         return b.clone();
     }
-    let folder = if dir == SIDEBAR_DIR {
-        comum::ajustes::caminho_padrao()?.with_file_name(dir)
+    let filename = format!("{name}.png");
+    let custom = if dir == SIDEBAR_DIR {
+        comum::ajustes::caminho_padrao().and_then(|settings| {
+            png_pixels(&settings.with_file_name(dir).join(&filename))
+        })
     } else {
-        install_dir().join("icones").join(dir)
+        None
     };
-    let file = folder.join(format!("{name}.png"));
-    let b = png_pixels(&file).and_then(|(w_, h, px)| unsafe { bitmap_bgra(rt, w_, h, &px) });
+    let b = custom
+        .or_else(|| png_pixels(&install_dir().join("icones").join(dir).join(filename)))
+        .and_then(|(w_, h, px)| unsafe { bitmap_bgra(rt, w_, h, &px) });
     s().pack_bmps.insert(key, b.clone());
     b
 }
