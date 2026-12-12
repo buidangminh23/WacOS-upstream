@@ -380,9 +380,9 @@ fn chrome_exe(exe: &str) -> bool {
 fn chrome_browser(id: &str, exe: &str) -> bool {
     chrome_exe(exe) && !id.contains("._crx_") && !id.contains("._app_")
 }
+const CHROME_STABLE: &str = r"\google\chrome\application\chrome.exe";
 fn chrome_install(exe: &str) -> &str {
-    const STABLE: &str = r"\google\chrome\application\chrome.exe";
-    if exe.ends_with(STABLE) { STABLE } else { exe }
+    if exe.ends_with(CHROME_STABLE) { CHROME_STABLE } else { exe }
 }
 /// uma propriedade de texto da janela (AppUserModel)
 fn window_property(h: HWND, key: &PROPERTYKEY) -> String {
@@ -2066,6 +2066,74 @@ pub fn launch(a: &mut App, args: &str) {
         }
     });
 }
+fn registered_chrome() -> Option<String> {
+    use comum::windows::Win32::System::Registry::*;
+    let key = wz(r"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe");
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut buf = [0u16; 1024];
+        let mut size = std::mem::size_of_val(&buf) as u32;
+        if unsafe { RegGetValueW(hive, pc(&key), PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)) }.is_ok() {
+            let path = from_w(&buf).trim_matches('"').to_string();
+            if lower(&path).ends_with(CHROME_STABLE) && std::path::Path::new(&path).is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn chrome_profile_args(exe: &str, icon: &str, local: &str, args: &str) -> Option<String> {
+    use std::path::{Component, Path};
+    if !is_chrome_profile_icon(icon) || icon.contains(['"', '/', '\0']) {
+        return None;
+    }
+    let path = Path::new(icon);
+    if !path.is_absolute() || icon.split('\\').any(|s| matches!(s, "." | "..")) {
+        return None;
+    }
+    let dir = path.parent()?;
+    let Component::Normal(name) = dir.components().next_back()? else { return None };
+    let profile = name.to_str()?;
+    let root = dir.parent()?;
+    if !dir.join("Preferences").is_file() || !root.join("Local State").is_file() {
+        return None;
+    }
+    let default = Path::new(local).join(r"Google\Chrome\User Data");
+    let mut flags = String::new();
+    if !lower(exe).ends_with(CHROME_STABLE) || lower(root.to_str()?) != lower(default.to_str()?) {
+        flags.push_str(&format!("--user-data-dir=\"{}\" ", root.display()));
+    }
+    flags.push_str(&format!("--profile-directory=\"{profile}\""));
+    if !args.is_empty() {
+        flags.push(' ');
+        flags.push_str(args);
+    }
+    Some(flags)
+}
+
+fn chrome_launch(a: &App, local: &str, args: &str) -> Option<(String, String)> {
+    if !chrome_browser(&a.id, &a.exe) {
+        return None;
+    }
+    let shortcut = lower(&a.launch).ends_with(".lnk");
+    if shortcut && exists(&a.launch) {
+        return None;
+    }
+    let exe = if std::path::Path::new(&a.exe).is_file() {
+        a.exe.clone()
+    } else if lower(&a.exe).ends_with(CHROME_STABLE) {
+        registered_chrome()?
+    } else {
+        return None;
+    };
+    let flags = if a.chrome_icon.is_empty() && (shortcut || exe != a.exe) && (a.id == "aumid:chrome" || a.id == lower(&a.exe)) {
+        args.to_string()
+    } else {
+        chrome_profile_args(&exe, &a.chrome_icon, local, args)?
+    };
+    Some((exe, flags))
+}
+
 fn launch_now(mut a: App, args: &str) {
     if a.pinned {
         let id0 = a.id.clone();
@@ -2081,26 +2149,11 @@ fn launch_now(mut a: App, args: &str) {
             }));
         }
     }
-    if chrome_browser(&a.id, &a.exe)
-        && (!lower(&a.launch).ends_with(".lnk") || !exists(&a.launch))
-        && is_chrome_profile_icon(&a.chrome_icon)
-    {
-        // PR #355: o perfil certo do Chrome (a pasta do perfil é a do ícone)
-        let ci = &a.chrome_icon;
-        if let Some(end) = ci.rfind('\\') {
-            if let Some(start) = ci[..end].rfind('\\') {
-                let (profile, folder) = (&ci[start + 1..end], &ci[..start]);
-                if !folder.contains('"') && !profile.contains('"') {
-                    let mut flags = format!("--user-data-dir=\"{folder}\" --profile-directory=\"{profile}\"");
-                    if !args.is_empty() {
-                        flags += " ";
-                        flags += args;
-                    }
-                    if launch_no_occlusion(&a.exe, &flags, &a.exe) || shell_open(&a.exe, Some(&flags)) {
-                        log!("dock: abrindo {} (perfil {profile})", a.name);
-                        return;
-                    }
-                }
+    if chrome_browser(&a.id, &a.exe) {
+        let local = crate::menubar::known_folder(&FOLDERID_LocalAppData);
+        if let Some((exe, flags)) = chrome_launch(&a, &local, args) {
+            if launch_no_occlusion(&exe, &flags, &exe) || shell_open(&exe, Some(&flags)) {
+                return;
             }
         }
     }
@@ -2529,6 +2582,50 @@ mod dock_match_tests {
         assert_eq!(alternate_pin(&pins, local, local, String::new), None);
         pins[0] = App { id: local.into(), exe: local.into(), pinned: true, ..Default::default() };
         assert_eq!(alternate_pin(&pins, store, "", String::new), Some(0));
+    }
+
+    #[test]
+    fn chrome_launch_preserves_profiles_when_shortcuts_disappear() {
+        use std::fs;
+        let local = std::env::temp_dir().join(format!("wacos-chrome-{}-{}", std::process::id(), unsafe { GetTickCount64() }));
+        let exe = local.join(r"Google\Chrome\Application\chrome.exe");
+        let root = local.join(r"Google\Chrome\User Data");
+        let profile = root.join("Profile 2");
+        let link = local.join("Browser.lnk");
+        fs::create_dir(&local).unwrap();
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        for path in [&exe, &link, &root.join("Local State"), &profile.join("Preferences")] {
+            fs::write(path, "{}").unwrap();
+        }
+        let mut app = App {
+            id: "aumid:chrome.profile-2".into(),
+            launch: link.to_str().unwrap().into(),
+            exe: exe.to_str().unwrap().into(),
+            chrome_icon: profile.join("Google Profile.ico").to_str().unwrap().into(),
+            ..Default::default()
+        };
+        let base = local.to_str().unwrap();
+        assert_eq!(chrome_launch(&app, base, ""), None);
+        fs::remove_file(&link).unwrap();
+        let flags = r#"--profile-directory="Profile 2" --new-window"#;
+        assert_eq!(chrome_launch(&app, &base.to_uppercase(), "--new-window"), Some((app.exe.clone(), flags.into())));
+        app.launch = app.exe.clone();
+        let custom = format!("--user-data-dir=\"{}\" {flags}", root.display());
+        assert_eq!(chrome_launch(&app, r"D:\Other", "--new-window"), Some((app.exe.clone(), custom)));
+        app.id = "aumid:chrome._crx_webapp".into();
+        assert_eq!(chrome_launch(&app, base, ""), None);
+        app.id = "aumid:chrome".into();
+        app.chrome_icon = profile.join(r"..\Profile 2\Google Profile.ico").to_str().unwrap().into();
+        assert_eq!(chrome_launch(&app, base, ""), None);
+        app.chrome_icon = profile.join("Google Profile.ico").to_str().unwrap().into();
+        fs::remove_file(profile.join("Preferences")).unwrap();
+        assert_eq!(chrome_launch(&app, base, ""), None);
+        fs::remove_file(root.join("Local State")).unwrap();
+        fs::remove_file(&exe).unwrap();
+        for dir in [&profile, &root, exe.parent().unwrap(), root.parent().unwrap(), &local.join("Google"), &local] {
+            fs::remove_dir(dir).unwrap();
+        }
     }
 
     #[test]
