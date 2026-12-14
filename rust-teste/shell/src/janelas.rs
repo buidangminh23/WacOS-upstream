@@ -9,7 +9,8 @@
 //! compartilhado: trocar de versão não gasta outro dos 32 lugares da tabela de ganchos (erro 126).
 #![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
@@ -66,12 +67,8 @@ struct S {
     /// a janela que vem para a frente ou deixa de estar escondida pelo DWM (apps da bandeja que voltam sem um novo
     /// "mostrar": o Proton VPN ficava sem a barra até o app ser fechado e aberto de novo)
     ev_frente: [HWINEVENTHOOK; 2],
-    /// thread -> gancho (64 bits)
-    hooks: HashMap<u32, HHOOK>,
-    /// threads entregues ao host de 32 bits
-    hooks32: HashSet<u32>,
-    /// thread -> quando nasceu (o Windows reaproveita os números de thread)
-    nasc: HashMap<u32, u64>,
+    hooks: HashMap<u32, TitleBarHook>,
+    hook_cleanup_timer: usize,
     proc_ok: HashMap<u32, Permissao>,
     extra: Vec<String>,
     cheio: bool,
@@ -82,6 +79,20 @@ struct S {
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
     SS.get().get_or_insert_with(S::default)
+}
+
+enum TitleBarHook {
+    Local(ThreadMessageHook),
+    Hosted(OwnedHandle),
+}
+
+impl TitleBarHook {
+    fn is_running(&self) -> bool {
+        match self {
+            Self::Local(hook) => hook.is_running(),
+            Self::Hosted(thread) => thread_handle_is_running(thread),
+        }
+    }
 }
 
 /// jogos, launchers, anti-cheat e partes do próprio Windows: nunca recebem a DLL
@@ -194,33 +205,17 @@ fn gancho_falhou(tid: u32, err: u32, onde: &str, b32: bool) {
 fn ft(f: &FILETIME) -> u64 {
     ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64
 }
-fn nasc_thread(tid: u32) -> u64 {
-    unsafe {
-        let Ok(th) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, tid) else { return 0 };
-        let (mut c, mut e, mut k, mut u) = Default::default();
-        let r = if GetThreadTimes(th, &mut c, &mut e, &mut k, &mut u).is_ok() { ft(&c) } else { 0 };
-        let _ = CloseHandle(th);
-        r
-    }
-}
 /// a thread já recebeu o gancho? Só se ainda for a mesma: o número de uma thread que morreu volta em outra
 fn ja_tem(tid: u32) -> bool {
-    let st = s();
-    if !st.hooks.contains_key(&tid) && !st.hooks32.contains(&tid) {
-        return false;
-    }
-    let n = nasc_thread(tid);
-    if st.nasc.get(&tid) == Some(&n) {
+    let hooks = &mut s().hooks;
+    if hooks.get(&tid).is_some_and(TitleBarHook::is_running) {
         return true;
     }
-    if let Some(h) = st.hooks.remove(&tid) {
-        unsafe {
-            let _ = UnhookWindowsHookEx(h);
-        }
-    }
-    st.hooks32.remove(&tid);
-    st.nasc.remove(&tid);
+    hooks.remove(&tid);
     false
+}
+unsafe extern "system" fn reap_thread_hooks(_: HWND, _: u32, _: usize, _: u32) {
+    s().hooks.retain(|_, hook| hook.is_running());
 }
 fn load_list(f: &str, criar: bool) {
     match std::fs::read_to_string(f) {
@@ -456,6 +451,11 @@ fn host32() -> Option<HWND> {
 fn hook(h: HWND, tid: u32, is32: bool, onde: &str) {
     let st = s();
     unsafe {
+        let Ok(thread) = OpenThread(THREAD_SYNCHRONIZE, false, tid) else { return };
+        let thread = OwnedHandle::from_raw_handle(thread.0);
+        if !thread_handle_is_running(&thread) || GetWindowThreadProcessId(h, None) != tid {
+            return;
+        }
         if is32 {
             let Some(host) = host32() else { return };
             if st.cheio32 {
@@ -469,19 +469,17 @@ fn hook(h: HWND, tid: u32, is32: bool, onde: &str) {
                 gancho_falhou(tid, r as u32, onde, true);
                 return;
             }
-            st.hooks32.insert(tid);
-            st.nasc.insert(tid, nasc_thread(tid));
+            st.hooks.insert(tid, TitleBarHook::Hosted(thread));
             return;
         }
         // Erro 126: o Windows guarda no máximo 32 DLLs de gancho diferentes. NUNCA cair para a DLL sem cópia: um programa
         // com uma versão antiga carregada pelo mesmo caminho recebe o endereço do gancho da versão nova e trava
-        match SetWindowsHookExW(WH_GETMESSAGE, st.proc_, HINSTANCE(st.dll.0), tid) {
-            Ok(hk) => {
-                st.hooks.insert(tid, hk);
-                st.nasc.insert(tid, nasc_thread(tid));
+        match ThreadMessageHook::install(tid, thread, st.dll, st.proc_) {
+            Ok(hook) => {
+                st.hooks.insert(tid, TitleBarHook::Local(hook));
                 let _ = PostMessageW(h, WM_NULL, WPARAM(0), LPARAM(0)); // a thread processa uma mensagem e a DLL entra
             }
-            Err(e) => gancho_falhou(tid, (e.code().0 as u32) & 0xFFFF, onde, false),
+            Err(e) => gancho_falhou(tid, e.raw_os_error().map(|e| e as u32).unwrap_or(ERROR_GEN_FAILURE.0), onde, false),
         }
     }
 }
@@ -783,6 +781,12 @@ pub fn start() {
             log!("janelas: {DLL_WINDOW} não encontrada");
             return;
         }
+        st.hook_cleanup_timer = SetTimer(None, 0, 1000, Some(reap_thread_hooks));
+        if st.hook_cleanup_timer == 0 {
+            st.proc_ = None;
+            st.dll = HMODULE::default();
+            return;
+        }
         load_extra();
         sincronizar_zen();
         // programas de 32 bits: a DLL de 32 bits fica no rundll32.exe de 32 bits do Windows (entrada WacOSHost), que recebe
@@ -870,12 +874,13 @@ pub fn manter_ao_reiniciar() {
 }
 fn soltar() {
     let st = s();
-    for (_, hk) in st.hooks.drain() {
-        unsafe {
-            let _ = UnhookWindowsHookEx(hk);
+    unsafe {
+        if st.hook_cleanup_timer != 0 {
+            let _ = KillTimer(None, st.hook_cleanup_timer);
+            st.hook_cleanup_timer = 0;
         }
     }
-    st.hooks32.clear();
+    st.hooks.clear();
     if let Some(host) = host32() {
         unsafe {
             let _ = PostMessageW(host, HOST_QUIT, WPARAM(0), LPARAM(0));
@@ -917,7 +922,6 @@ pub fn stop() {
         let _ = EnumWindows(Some(undo_send_cb), LPARAM(undo as isize));
     }
     soltar();
-    st.nasc.clear();
 }
 
 // ---- Integração opcional do Zen Browser (userChrome.css + user.js): esconde os botões do Windows no topo direito

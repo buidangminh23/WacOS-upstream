@@ -430,3 +430,68 @@ pub fn nome_chromium(exe: &str, descricao: &str) -> Option<String> {
     }
     None
 }
+pub struct ThreadMessageHook {
+    target: std::sync::Arc<std::os::windows::io::OwnedHandle>,
+    stop: std::sync::Arc<std::os::windows::io::OwnedHandle>,
+}
+
+impl ThreadMessageHook {
+    pub fn install(tid: u32, target: std::os::windows::io::OwnedHandle, module: windows::Win32::Foundation::HMODULE, callback: windows::Win32::UI::WindowsAndMessaging::HOOKPROC) -> std::io::Result<Self> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use std::sync::{mpsc, Arc};
+        use windows::Win32::Foundation::{HANDLE, HINSTANCE};
+        use windows::Win32::System::Threading::{CreateEventW, WaitForMultipleObjects};
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE};
+
+        if tid == 0 || !thread_handle_is_running(&target) {
+            return Err(std::io::Error::from_raw_os_error(87));
+        }
+        let stop = unsafe { CreateEventW(None, true, false, None) }
+            .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xffff))?;
+        let stop = Arc::new(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(stop.0) });
+        let target = Arc::new(target);
+        let (ready, result) = mpsc::sync_channel(1);
+        let (worker_target, worker_stop) = (target.clone(), stop.clone());
+        let module = module.0 as usize;
+        std::thread::Builder::new().name("wacos-title-hook".into()).stack_size(256 * 1024).spawn(move || unsafe {
+            let hook = match SetWindowsHookExW(WH_GETMESSAGE, callback, HINSTANCE(module as *mut _), tid) {
+                Ok(hook) => hook,
+                Err(e) => {
+                    let _ = ready.send(Err(std::io::Error::from_raw_os_error(e.code().0 & 0xffff)));
+                    return;
+                }
+            };
+            if ready.send(Ok(())).is_ok() {
+                let handles = [HANDLE(worker_stop.as_raw_handle()), HANDLE(worker_target.as_raw_handle())];
+                let _ = WaitForMultipleObjects(&handles, false, u32::MAX);
+            }
+            let _ = UnhookWindowsHookEx(hook);
+        })?;
+        result.recv().map_err(std::io::Error::other)??;
+        Ok(Self { target, stop })
+    }
+
+    pub fn is_running(&self) -> bool {
+        thread_handle_is_running(&self.target)
+    }
+}
+
+impl Drop for ThreadMessageHook {
+    fn drop(&mut self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Threading::SetEvent;
+
+        unsafe {
+            let _ = SetEvent(HANDLE(self.stop.as_raw_handle()));
+        }
+    }
+}
+
+pub fn thread_handle_is_running(thread: &std::os::windows::io::OwnedHandle) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::WaitForSingleObject;
+
+    unsafe { WaitForSingleObject(HANDLE(thread.as_raw_handle()), 0) == WAIT_TIMEOUT }
+}
