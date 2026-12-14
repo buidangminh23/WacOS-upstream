@@ -1854,12 +1854,23 @@ fn leo_popup_box(c: &Ctx, b: RectF, cy: f32) {
 }
 
 // ================= Barra lateral
+/// semaforos_direita=1: a faixa dos três botões é a da direita, com a mesma largura espelhada
+fn faixa_x(p: Ponto, x0: f32, x1: f32) -> bool {
+    let (cw, _) = client_dip();
+    if semaforo::direita() {
+        p.x >= cw - x1 && p.x < cw - x0
+    } else {
+        p.x >= x0 && p.x < x1
+    }
+}
 fn draw_lights(c: &Ctx) {
     let on = semaforo::pick([col(1.0, 0.373, 0.341, 1.0), col(0.996, 0.737, 0.18, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill);
     let lit = a().win_active || a().hover_lights;
     let dark = a().dark;
+    let (cw, _) = client_dip();
     for k in 0..3 {
-        let p = pt(23.0 + k as f32 * 23.0, 25.0); // padrão do projeto: 14 pt, 23 entre centros
+        // padrão do projeto: 14 pt, 23 entre centros; semaforos_direita=1 espelha para a direita
+        let p = pt(semaforo::luz_x(k as i32, cw, 23.0, 23.0), 25.0);
         unsafe {
             fill_ellipse(c, p, 7.0, if lit {
                 on[k]
@@ -1967,24 +1978,29 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
     // conta (no topo, como "Iniciar sessão com sua Conta Apple")
     if a().search.is_empty() {
         let inf = sistema::about();
+        // mesma coluna dos ícones da lista (centro = ícone) e o nome começa onde começa o texto dos itens
+        let row_l = if tahoe && !golden() { 13.0 } else { 10.0 };
+        let icon_cx = row_l + 8.0 + 10.0;
+        let text_x = icon_cx + 10.0 + 8.0;
         let ar = rf(10.0, y, m.side_w - 10.0, y + ACCOUNT_H);
-        let mc = pt(30.0, y + ACCOUNT_H / 2.0);
+        let mc = pt(icon_cx, y + ACCOUNT_H / 2.0);
+        let ra = 11.0;
         unsafe {
             match account_picture() {
-                Some(pic) if push_ellipse(c, mc, 17.0) => {
-                    c.rt.DrawBitmap(&pic, Some(&rf(mc.x - 17.0, mc.y - 17.0, mc.x + 17.0, mc.y + 17.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                Some(pic) if push_ellipse(c, mc, ra) => {
+                    c.rt.DrawBitmap(&pic, Some(&rf(mc.x - ra, mc.y - ra, mc.x + ra, mc.y + ra)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
                     c.rt.PopLayer();
                 }
-                _ if modo_foto() => paginas::avatar_exemplo(c, mc, 17.0),
+                _ if modo_foto() => paginas::avatar_exemplo(c, mc, ra),
                 _ => {
-                    fill_ellipse(c, mc, 17.0, if dark { col(0.55, 0.55, 0.58, 1.0) } else { col(0.62, 0.62, 0.65, 1.0) });
-                    text(c, &g1(0xE77B), rf(mc.x - 17.0, mc.y - 17.0, mc.x + 17.0, mc.y + 17.0), &c.glyph, col(1.0, 1.0, 1.0, 1.0));
+                    fill_ellipse(c, mc, ra, if dark { col(0.55, 0.55, 0.58, 1.0) } else { col(0.62, 0.62, 0.65, 1.0) });
+                    text(c, &g1(0xE77B), rf(mc.x - ra, mc.y - ra, mc.x + ra, mc.y + ra), &c.glyph, col(1.0, 1.0, 1.0, 1.0));
                 }
             }
         }
-        text(c, &inf.full_name, rf(54.0, y + 8.0, m.side_w - 12.0, y + 26.0), &a().f.bold.clone(), pal.text);
+        text(c, &inf.full_name, rf(text_x, y + 8.0, m.side_w - 12.0, y + 26.0), &a().f.bold.clone(), pal.text);
         // como no Mac (pedido de 05/12/2026): "Conta Apple" embaixo do nome, sem falar em Windows
-        text(c, "Conta Apple", rf(54.0, y + 25.0, m.side_w - 12.0, y + 41.0), &a().f.body.clone(), pal.text2);
+        text(c, "Conta Apple", rf(text_x, y + 25.0, m.side_w - 12.0, y + 41.0), &a().f.body.clone(), pal.text2);
         a().hits.push(hit(H::Account, ar, -1, -1));
         y += ACCOUNT_H + 10.0;
     } else {
@@ -2401,7 +2417,7 @@ fn render_leopard(rt: &ID2D1RenderTarget) {
     leo_text(&c, &title, rf(80.0, 0.0, sw - 80.0, 22.0), &lf_t, col(0.0, 0.0, 0.0, if a().win_active { 0.85 } else { 0.45 }), true);
     let on = semaforo::pick([col(1.0, 0.373, 0.341, 1.0), col(0.996, 0.737, 0.18, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill);
     for k in 0..3 {
-        let p = pt(14.5 + k as f32 * 21.0, 11.0);
+        let p = pt(semaforo::luz_x(k as i32, sw, 14.5, 21.0), 11.0);
         unsafe {
             fill_ellipse(&c, p, 7.0, if a().win_active || a().hover_lights { on[k] } else { col(0.75, 0.75, 0.75, 1.0) });
             semaforo::gloss(rt, p, 7.0, &br);
@@ -3143,7 +3159,7 @@ fn hit_test_nc(h: HWND, l: LPARAM) -> LRESULT {
             }
             return LRESULT(HTCAPTION as isize);
         }
-        let lights = d.x >= 10.0 && d.x < 76.0 && d.y < 40.0;
+        let lights = faixa_x(d, 10.0, 76.0) && d.y < 40.0;
         let arrows = d.x >= m.side_w + 10.0 && d.x < m.side_w + 84.0 && d.y < m.tool_h;
         if !lights && !arrows && d.y < m.tool_h - 4.0 && (d.x >= m.side_w || d.y < m.search_y - 4.0) {
             return LRESULT(HTCAPTION as isize);
@@ -3452,8 +3468,8 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     a().barra_hover = nb;
                     invalidate();
                 }
-                let hl = p.x >= 10.0 && p.x < 84.0 && p.y < 40.0;
-                ampliacao::verde(h, hl && (58.0..81.0).contains(&p.x));
+                let hl = faixa_x(p, 10.0, 84.0) && p.y < 40.0;
+                ampliacao::verde(h, hl && faixa_x(p, 58.0, 81.0));
                 if hl != a().hover_lights {
                     a().hover_lights = hl;
                     invalidate();

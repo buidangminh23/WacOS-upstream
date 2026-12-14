@@ -1407,6 +1407,26 @@ pub unsafe fn draw_big_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, bx: RectF, b:
         return;
     }
     let big = format!("{}|G", e.key());
+    // Quick Look: a foto na resolução da tela (até 2560 px), não a miniatura de 512 ampliada (ficava borrada). Enquanto
+    // ela não chega, a de 512 fica no lugar; só uma fica guardada por vez (cada uma tem dezenas de MB)
+    let i = crate::quicklook::ql_item();
+    if s().ql && i >= 0 && s().items[i as usize].path == e.path && !s().kinds.contains_key(&e.key()) {
+        let q = format!("{}|Q", e.key());
+        if let Some(Some(bmp)) = crate::image_for(&q) {
+            let sz = bmp.GetPixelSize();
+            let k = ((bx.right - bx.left) / sz.width as f32).min((bx.bottom - bx.top) / sz.height as f32);
+            let (w_, h) = (sz.width as f32 * k, sz.height as f32 * k);
+            let (cx, cy) = ((bx.left + bx.right) / 2.0, (bx.top + bx.bottom) / 2.0);
+            rt.DrawBitmap(&bmp, Some(&rf(cx - w_ / 2.0, cy - h / 2.0, cx + w_ / 2.0, cy + h / 2.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            return;
+        }
+        if !s().requested.contains(&q) {
+            s().images.retain(|k, _| !k.ends_with("|Q"));
+            s().requested.retain(|k| !k.ends_with("|Q"));
+            s().requested.insert(q.clone());
+            crate::request_thumb(&e.path, &q, 2560);
+        }
+    }
     if let Some(Some(bmp)) = crate::image_for(&big) {
         let sz = bmp.GetPixelSize();
         let k = ((bx.right - bx.left) / sz.width as f32).min((bx.bottom - bx.top) / sz.height as f32);

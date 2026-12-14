@@ -117,7 +117,7 @@ pub fn note(t: &str) -> Row {
     }
 }
 pub fn g(rows: Vec<Row>, title: &str, sub: &str) -> Group {
-    Group { rows, title: title.into(), subtitle: sub.into(), boxed: true }
+    Group { rows, title: title.into(), subtitle: tr(sub), boxed: true }
 }
 pub fn g0(rows: Vec<Row>) -> Group {
     g(rows, "", "")
@@ -582,9 +582,9 @@ pub fn energia() -> Page {
     ]));
     // Modo Jogo do Mac (shell\jogo.cpp): jogo na frente → o Shell desliga o que mais pesa até o jogo fechar
     let (a, b) = set_toggle("modo_jogo", "1");
-    p.groups.push(g0(vec![toggle("Modo Jogo", a, b, "Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.")]));
+    p.groups.push(g0(vec![toggle("Modo Jogo", a, b, "When a game starts up, WacOS disables the real glass, the mouse tracking effects, and Active Corners, and uses less processing power until the game closes. It also frees up WacOS video memory and pauses listening for the assistant's name. Games that are not recognized can be added to the games.txt file in the settings folder.")]));
     let (a, b) = set_toggle("aviso_modo_jogo", "1");
-    p.groups.push(g0(vec![toggle("Avisar quando o Modo Jogo ligar", a, b, "Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.")]));
+    p.groups.push(g0(vec![toggle("Notify me when Game Mode is enabled.", a, b, "It displays \"Game Mode on\" at the top of the screen for a few seconds when a game is recognized.")]));
     p.groups.extend(crate::w_energia::grupos()); // tampa, botão de ligar, hibernar e Economia de Bateria
     p.groups.push(plain(buttons(vec![("Opções de Energia…", f0(|| open_uri("ms-settings:powersleep")))])));
     p
@@ -913,19 +913,29 @@ fn b64(bytes: &[u8]) -> String {
     }
     s
 }
+/// roda o PowerShell como administrador (um aviso do UAC) e espera acabar
+fn ps_admin(ps: &str) {
+    let enc = |t: &str| b64(&t.encode_utf16().flat_map(|c| c.to_le_bytes()).collect::<Vec<u8>>());
+    let fora = format!("Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{}'", enc(ps));
+    run_hidden(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}", enc(&fora)), 120000);
+}
 fn set_shell_auto_start(on: bool) {
     if !on {
         run_hidden("schtasks.exe /Delete /TN WacOS /F", 15000);
+        if shell_auto_start() {
+            ps_admin("Unregister-ScheduledTask -TaskName WacOS -Confirm:$false"); // a tarefa de administrador só some elevada
+        }
         return;
     }
     // texto entre aspas simples do PowerShell: a aspa simples dobra (pasta de um usuário como O'Brien)
     let lit = |s: &str| format!("'{}'", s.replace('\'', "''"));
     let exe = format!("{}\\WacOSShell.exe", bin_dir());
-    // ao fazer logon, só para este usuário, sem administrador
-    let ps = format!("$u = $env:USERDOMAIN + '\\' + $env:USERNAME; Register-ScheduledTask -TaskName WacOS -Force -Action (New-ScheduledTaskAction -Execute {} -WorkingDirectory {}) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -MultipleInstances IgnoreNew) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited) | Out-Null", lit(&exe), lit(&bin_dir()));
-    // codificado (-EncodedCommand: UTF-16 em base64), sem aspas na linha de comando (PR #17)
-    let bytes: Vec<u8> = ps.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
-    run_hidden(&format!("powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}", b64(&bytes)), 30000);
+    let user = format!("{}\\{}",std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
+    // ao fazer logon, só para este usuário, com os privilégios mais altos: o gancho do teclado só recebe as teclas dos
+    // programas elevados (Alt+Tab do Mac com um programa de administrador na frente) se o Shell também for elevado (UIPI).
+    // Sem aviso do UAC no login: a tarefa é criada elevada uma vez, aqui
+    let ps = format!("$u = {}; Register-ScheduledTask -TaskName WacOS -Force -Action (New-ScheduledTaskAction -Execute {} -WorkingDirectory {}) -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $u) -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4 -MultipleInstances IgnoreNew) -Principal (New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Highest) | Out-Null", lit(&user), lit(&exe), lit(&bin_dir()));
+    ps_admin(&ps);
 }
 // "Abrir no lugar da área de trabalho do Windows" (issue #39): o WacOSShell vira o shell do Windows deste usuário
 const WINLOGON_K: &str = "Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
