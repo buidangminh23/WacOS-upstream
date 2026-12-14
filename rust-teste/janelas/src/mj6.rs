@@ -436,14 +436,17 @@ struct GanchoMapa {
     real32: [u16; 520],
     gancho32: [u16; 520],
 }
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+
 struct Host {
     m: HMODULE,
     proc_: isize,
-    hooks: HashMap<u32, (isize, u64)>,
+    hooks: HashMap<u32, ThreadMessageHook>,
 }
 static HOST: Global<Option<Host>> = Global::new(None);
 const HOST_HOOK: u32 = WM_APP + 1;
 const HOST_QUIT: u32 = WM_APP + 2;
+const HOST_REAP_TIMER: usize = 1;
 fn host_gancho() {
     let st = HOST.get().get_or_insert_with(|| Host { m: HMODULE::default(), proc_: 0, hooks: HashMap::new() });
     if st.proc_ != 0 {
@@ -472,42 +475,31 @@ fn host_gancho() {
         }
     }
 }
-/// quando a thread nasceu (0 se já não existe): o Windows reaproveita os números de thread
-fn thread_born(tid: u32) -> u64 {
-    unsafe {
-        let Ok(th) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, tid) else { return 0 };
-        let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-        let r = if GetThreadTimes(th, &mut c, &mut e, &mut k, &mut u).is_ok() { (c.dwHighDateTime as u64) << 32 | c.dwLowDateTime as u64 } else { 0 };
-        let _ = CloseHandle(th);
-        r
-    }
-}
 unsafe extern "system" fn host_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     // pânico aqui não pode derrubar o programa onde a DLL está (vira o valor neutro)
     crate::guarda(LRESULT(0), || {
         if m == HOST_HOOK {
             let tid = w_.0 as u32;
-            let born = thread_born(tid);
             host_gancho();
             let st = HOST.get().as_mut().unwrap();
-            // número de uma thread que já morreu, agora de outra (outro programa): o gancho antigo sumiu com ela
-            if let Some(&(hk, b)) = st.hooks.get(&tid) {
-                if b != born {
-                    let _ = UnhookWindowsHookEx(HHOOK(hk as *mut _));
-                    st.hooks.remove(&tid);
-                }
+            if st.hooks.get(&tid).is_some_and(|hook| !hook.is_running()) {
+                st.hooks.remove(&tid);
             }
             // devolve 0 (gancho posto ou já havia) ou o erro do Windows (tabela de DLLs de gancho cheia: erro 126)
             let mut err = 0isize;
             if !st.hooks.contains_key(&tid) {
+                let Ok(thread) = OpenThread(THREAD_SYNCHRONIZE, false, tid) else { return LRESULT(ERROR_INVALID_PARAMETER.0 as isize) };
+                let thread = OwnedHandle::from_raw_handle(thread.0);
+                if !thread_handle_is_running(&thread) || (l.0 != 0 && GetWindowThreadProcessId(HWND(l.0 as *mut _), None) != tid) {
+                    return LRESULT(ERROR_INVALID_PARAMETER.0 as isize);
+                }
                 let proc_: HOOKPROC = std::mem::transmute(st.proc_);
-                match SetWindowsHookExW(WH_GETMESSAGE, proc_, st.m, tid) {
-                    Ok(hk) => {
-                        st.hooks.insert(tid, (hk.0 as isize, born));
+                match ThreadMessageHook::install(tid, thread, st.m, proc_) {
+                    Ok(hook) => {
+                        st.hooks.insert(tid, hook);
                     }
-                    Err(_) => {
-                        let e = GetLastError().0;
-                        err = if e != 0 { e as isize } else { ERROR_GEN_FAILURE.0 as isize };
+                    Err(e) => {
+                        err = e.raw_os_error().map(|e| e as isize).unwrap_or(ERROR_GEN_FAILURE.0 as isize);
                     }
                 }
             }
@@ -516,15 +508,20 @@ unsafe extern "system" fn host_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
             }
             return LRESULT(err);
         }
+        if m == WM_TIMER && w_.0 == HOST_REAP_TIMER {
+            if let Some(st) = HOST.get().as_mut() {
+                st.hooks.retain(|_, hook| hook.is_running());
+            }
+            return LRESULT(0);
+        }
         if m == HOST_QUIT {
             let _ = DestroyWindow(h);
             return LRESULT(0);
         }
         if m == WM_DESTROY {
+            let _ = KillTimer(h, HOST_REAP_TIMER);
             if let Some(st) = HOST.get().as_mut() {
-                for (_, (hk, _)) in st.hooks.drain() {
-                    let _ = UnhookWindowsHookEx(HHOOK(hk as *mut _));
-                }
+                st.hooks.clear();
             }
             PostQuitMessage(0);
             return LRESULT(0);
@@ -540,7 +537,11 @@ pub unsafe extern "system" fn WacOSHostW(_: HWND, _: HINSTANCE, _: PWSTR, _: i32
             return; // já tem um
         }
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(host_proc), hInstance: g_mod(), lpszClassName: w!("MacJanela32Host"), ..Default::default() });
-        if CreateWindowExW(WINDOW_EX_STYLE(0), w!("MacJanela32Host"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, HWND_MESSAGE, None, g_mod(), None).is_err() {
+        let Ok(host) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("MacJanela32Host"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, HWND_MESSAGE, None, g_mod(), None) else {
+            return;
+        };
+        if SetTimer(host, HOST_REAP_TIMER, 1000, None) == 0 {
+            let _ = DestroyWindow(host);
             return;
         }
         let mut m = MSG::default();
