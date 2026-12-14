@@ -438,6 +438,12 @@ fn chrome_pin_matches(pin: &App, window_id: &str, exe: &str, profile_icon: &str)
 fn claude_desktop(id: &str, exe: &str) -> bool {
     id == "aumid:claude_pzs8sxrjxfjjc!claude"
         || (exe.ends_with(r"\claude.exe") && strip_app_version_dir(exe).ends_with(r"\anthropicclaude\claude.exe"))
+        || exe.split_once(r"\windowsapps\").and_then(|(_, path)| path.split_once('\\')).is_some_and(|(package, entry)| {
+            package.starts_with("claude_") && package.ends_with("__pzs8sxrjxfjjc") && entry == r"app\claude.exe"
+        })
+}
+pub(crate) fn is_claude_desktop_window(window: HWND) -> bool {
+    claude_desktop("", &lower(&exe_of_window(window)))
 }
 fn alternate_pin(pins: &[App], id: &str, exe: &str, profile_icon: impl FnOnce() -> String) -> Option<usize> {
     if chrome_browser(id, exe) {
@@ -2575,6 +2581,9 @@ mod dock_match_tests {
         let store = "aumid:claude_pzs8sxrjxfjjc!claude";
         let local = r"c:\users\u\appdata\local\anthropicclaude\app-19.9903.1\claude.exe";
         let cli = r"c:\users\u\appdata\local\claude-data\claude-code\2.1.0\claude.exe";
+        assert!(claude_desktop("", r"c:\program files\windowsapps\claude_19.19808.0.0_x64__pzs8sxrjxfjjc\app\claude.exe"));
+        assert!(!claude_desktop("", r"c:\program files\windowsapps\claude_19.19808.0.0_x64__anotherpublisher\app\claude.exe"));
+        assert!(!claude_desktop("", cli));
         let mut pins = [App { id: store.into(), pinned: true, ..Default::default() }];
         assert_eq!(alternate_pin(&pins, local, local, String::new), Some(0));
         assert_eq!(alternate_pin(&pins, cli, cli, String::new), None);
