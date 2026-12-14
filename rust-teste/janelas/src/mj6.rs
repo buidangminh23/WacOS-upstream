@@ -427,6 +427,73 @@ pub unsafe extern "system" fn GetMsgProc(code: i32, w_: WPARAM, l: LPARAM) -> LR
         CallNextHookEx(None, code, w_, l)
     })
 }
+
+#[no_mangle]
+pub unsafe extern "system" fn ObserveTaskbarOverlay(code: i32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && l.0 != 0 {
+        let message = &*(l.0 as *const CWPSTRUCT);
+        const OVERLAY_ICON: u32 = WM_USER + 79;
+        const OVERLAY_DESCRIPTION: u32 = WM_USER + 85;
+        if (message.message == OVERLAY_DESCRIPTION && message.lParam.0 != 0)
+            || (message.message == OVERLAY_ICON && message.lParam.0 == 0)
+        {
+            let _ = crate::guarda((), || {
+                let window = HWND(message.wParam.0 as *mut core::ffi::c_void);
+                let mut pid = 0;
+                GetWindowThreadProcessId(window, Some(&mut pid));
+                if pid == 0 {
+                    return;
+                }
+                let mut receiver = HWND::default();
+                while let Ok(next) = FindWindowExW(None, receiver, w!("Shell_TrayWnd"), None) {
+                    receiver = next;
+                    if !GetPropW(receiver, w!("WacOSOverlayReceiver")).is_invalid()
+                        && GetPropW(receiver, w!("TaskbandHWND")).0 == message.hwnd.0
+                    {
+                        let count = if message.message == OVERLAY_ICON {
+                            0
+                        } else {
+                            let Some(count) = read_overlay_count(message.lParam, pid) else { break };
+                            count
+                        };
+                        let id = RegisterWindowMessageW(w!("WacOS.TaskbarOverlayCount"));
+                        if id != 0 {
+                            let _ = PostMessageW(receiver, id, message.wParam, LPARAM(count));
+                        }
+                        break;
+                    }
+                }
+            });
+        }
+    }
+    CallNextHookEx(None, code, w_, l)
+}
+
+unsafe fn read_overlay_count(handle: LPARAM, pid: u32) -> Option<isize> {
+    if handle.0 == 0 {
+        return None;
+    }
+    let shared = SHLockShared(HANDLE(handle.0 as *mut core::ffi::c_void), pid);
+    if shared.is_null() {
+        return None;
+    }
+    let description = shared.cast::<u16>();
+    let mut count = 0;
+    let mut result = None;
+    for offset in 0..=5 {
+        match *description.add(offset) {
+            0 if offset > 0 => {
+                result = Some(count);
+                break;
+            }
+            0 => break,
+            digit @ 48..=57 if offset < 5 => count = count * 10 + (digit - 48) as isize,
+            _ => break,
+        }
+    }
+    let _ = SHUnlockShared(shared);
+    result
+}
 /// os apps do WacOS que não desenham os próprios botões carregam esta DLL eles mesmos e chamam esta entrada na thread
 /// da interface, antes de criar a janela: o mesmo gancho do Shell, posto pelo próprio app só na thread dele
 #[no_mangle]

@@ -3486,8 +3486,42 @@ fn gancho_do_toast(pid: u32) {
     }
     log!("notificações: gancho de posição no processo do toast do Windows (pid {pid})");
 }
-unsafe extern "system" fn on_toast(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    if obj != OBJID_WINDOW.0 || h.0.is_null() || !is_toast(h) || !(banners_on() || avisos_na_ilha()) {
+unsafe fn raise_zalo_popup(h: HWND) {
+    let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+    let style = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
+    if !ex.contains(WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP)
+        || style.contains(WS_CAPTION)
+        || GetAncestor(h, GA_ROOT) != h
+        || shell::class_name(h) != "Chrome_WidgetWin_1"
+        || shell::window_text(h) != "Zalo"
+    {
+        return;
+    }
+    let mut rect = RECT::default();
+    let mut monitor = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if GetWindowRect(h, &mut rect).is_err()
+        || !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()
+        || (rect.right - monitor.rcWork.right).abs() > 24
+        || (rect.bottom - monitor.rcWork.bottom).abs() > 24
+    {
+        return;
+    }
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    if apps::exe_of_pid(pid).rsplit('\\').next().is_some_and(|exe| exe.eq_ignore_ascii_case("Zalo.exe"))
+        && SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS).is_ok()
+    {
+        log!("Zalo: raised message popup without activating it");
+    }
+}
+unsafe extern "system" fn on_toast(_: HWINEVENTHOOK, event: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+    if obj != OBJID_WINDOW.0 || h.0.is_null() {
+        return;
+    }
+    if event == EVENT_OBJECT_SHOW && child == CHILDID_SELF as i32 {
+        raise_zalo_popup(h);
+    }
+    if !is_toast(h) || !(banners_on() || avisos_na_ilha()) {
         return;
     }
     let mut r = RECT::default();

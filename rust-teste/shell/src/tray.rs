@@ -2,6 +2,7 @@
 //! e repassa tudo ao Explorador. O modo nativo (pela MacBarra) não foi portado.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
@@ -9,6 +10,7 @@ use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
 use comum::windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use comum::windows::Win32::System::LibraryLoader::GetProcAddress;
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP};
@@ -88,10 +90,23 @@ struct St {
     changed: Option<Box<dyn Fn()>>,
     aviso_pendente: bool,
     aviso_desde: u32,
+    taskband: HWND,
+    taskband_hook: HHOOK,
+    badge_message: u32,
+    overlay_counts: HashMap<isize, (u32, i32)>,
 }
 static ST: Global<Option<St>> = Global::new(None);
 fn s() -> &'static mut St {
-    ST.get().get_or_insert_with(|| St { icons: Vec::new(), tray: HWND::default(), changed: None, aviso_pendente: false, aviso_desde: 0 })
+    ST.get().get_or_insert_with(|| St {
+        icons: Vec::new(), tray: HWND::default(), changed: None, aviso_pendente: false, aviso_desde: 0,
+        taskband: HWND::default(), taskband_hook: HHOOK::default(), badge_message: 0, overlay_counts: HashMap::new(),
+    })
+}
+pub fn overlay_count(window: HWND) -> Option<i32> {
+    let &(owner, count) = s().overlay_counts.get(&(window.0 as isize))?;
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    (pid == owner).then_some(count)
 }
 pub fn icons() -> Vec<TrayIcon> {
     s().icons.clone()
@@ -127,6 +142,7 @@ fn copia_taskband() {
     unsafe {
         let ex = explorer_tray();
         let dele = if ex.0.is_null() { HANDLE::default() } else { GetPropW(ex, w!("TaskbandHWND")) };
+        attach_taskband_observer(HWND(dele.0));
         if GetPropW(t, w!("TaskbandHWND")) == dele {
             return;
         }
@@ -137,6 +153,41 @@ fn copia_taskband() {
         }
         log!("bandeja: TaskbandHWND do Explorador {:?}", dele.0);
     }
+}
+unsafe fn detach_taskband_observer() {
+    let state = s();
+    if !state.taskband_hook.is_invalid() {
+        let _ = UnhookWindowsHookEx(state.taskband_hook);
+    }
+    state.taskband_hook = HHOOK::default();
+    state.taskband = HWND::default();
+    state.overlay_counts.clear();
+}
+unsafe fn attach_taskband_observer(taskband: HWND) {
+    if s().taskband == taskband || s().badge_message == 0 {
+        return;
+    }
+    let had_counts = !s().overlay_counts.is_empty();
+    detach_taskband_observer();
+    if had_counts {
+        crate::dock::badges_changed();
+    }
+    s().taskband = taskband;
+    let thread = GetWindowThreadProcessId(taskband, None);
+    if thread == 0 {
+        return;
+    }
+    let module = crate::janelas::load_window_module();
+    if module.is_invalid() {
+        return;
+    }
+    if let Some(proc) = GetProcAddress(module, s!("ObserveTaskbarOverlay")) {
+        let proc = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT>(proc);
+        if let Ok(hook) = SetWindowsHookExW(WH_CALLWNDPROC, Some(proc), HINSTANCE(module.0), thread) {
+            s().taskband_hook = hook;
+        }
+    }
+    let _ = FreeLibrary(module);
 }
 fn find(n: &NotifyIconData32) -> Option<usize> {
     let (flags, guid, hwnd, uid) = (n.flags, n.guid, n.hwnd, n.uid);
@@ -382,6 +433,22 @@ unsafe fn responde_retangulo(cd: &COPYDATASTRUCT) -> Option<LRESULT> {
     Some(if *d.add(1) == 2 { par(22, 22) } else { par(l, t) })
 }
 unsafe extern "system" fn tray_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    if m == s().badge_message && m != 0 && h == s().tray {
+        let window = HWND(w_.0 as *mut c_void);
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        if pid != 0 && (0..=99_999).contains(&l.0) {
+            let key = window.0 as isize;
+            let known = s().overlay_counts.get(&key).is_some_and(|&(owner, _)| owner == pid);
+            if known || (l.0 > 0 && crate::apps::exe_of_pid(pid).rsplit('\\').next().is_some_and(|exe| exe.eq_ignore_ascii_case("Zalo.exe"))) {
+                let current = (pid, l.0 as i32);
+                if s().overlay_counts.insert(key, current) != Some(current) {
+                    crate::dock::badges_changed();
+                }
+            }
+        }
+        return LRESULT(0);
+    }
     if m == WM_COPYDATA && l.0 != 0 {
         let cd = &*(l.0 as *const COPYDATASTRUCT);
         if cd.dwData == 3 {
@@ -461,6 +528,14 @@ pub fn start(changed: Box<dyn Fn()>) {
     // (OpenVPN GUI, ShareX, UniKey), e o ícone deles nunca chegava na barra; só os apps de administrador apareciam
     unsafe {
         let _ = ChangeWindowMessageFilterEx(s().tray, WM_COPYDATA, MSGFLT_ALLOW, None);
+        if !comum::tem_arg("--sem-janelas") {
+            let message = RegisterWindowMessageW(w!("WacOS.TaskbarOverlayCount"));
+            s().badge_message = message;
+            if message != 0 {
+                let _ = SetPropW(s().tray, w!("WacOSOverlayReceiver"), HANDLE(1 as *mut c_void));
+                let _ = ChangeWindowMessageFilterEx(s().tray, message, MSGFLT_ALLOW, None);
+            }
+        }
     }
     crate::apps::ours().push(s().tray);
     copia_taskband();
@@ -483,6 +558,8 @@ pub fn stop() {
         return;
     }
     unsafe {
+        detach_taskband_observer();
+        let _ = RemovePropW(s().tray, w!("WacOSOverlayReceiver"));
         let _ = DestroyWindow(s().tray);
     }
     s().tray = HWND::default();
@@ -509,6 +586,11 @@ pub fn keepalive() {
         let agora = GetTickCount();
         if !s().tray.0.is_null() && agora.wrapping_sub(LIMPEZA.load(Ordering::Relaxed)) > 2000 {
             LIMPEZA.store(agora, Ordering::Relaxed);
+            s().overlay_counts.retain(|window, (owner, _)| {
+                let mut pid = 0;
+                GetWindowThreadProcessId(HWND(*window as *mut c_void), Some(&mut pid));
+                pid == *owner
+            });
             let antes = s().icons.len();
             s().icons.retain(|c| {
                 let viva = IsWindow(c.hwnd).as_bool();

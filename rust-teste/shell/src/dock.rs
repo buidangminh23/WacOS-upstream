@@ -2168,6 +2168,9 @@ fn badge_count(a: &App) -> i32 {
     if a.finder {
         return 0;
     }
+    if let Some(count) = a.wins.iter().filter_map(|w| crate::tray::overlay_count(w.hwnd)).max() {
+        return count;
+    }
     let mut title = 0;
     for w in &a.wins {
         title = title.max(title_badge(&w.title));

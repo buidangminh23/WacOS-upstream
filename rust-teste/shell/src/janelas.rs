@@ -666,6 +666,10 @@ fn own_copy(file: &str, prefix: &str) -> String {
     }
     copy
 }
+pub fn load_window_module() -> HMODULE {
+    let copy = own_copy(DLL_WINDOW, "WacOSWindow");
+    if copy.is_empty() { HMODULE::default() } else { load(&copy) }
+}
 fn put(dst: &mut [u16; 520], s_: &str) {
     let v: Vec<u16> = s_.encode_utf16().take(519).collect();
     dst[..v.len()].copy_from_slice(&v);
