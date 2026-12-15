@@ -1628,7 +1628,7 @@ fn menu_produto(id: &str, r: RectF) {
                 let r = message_box(&cf!(tr("Desinstalar “%s”?"), p.titulo.as_str()), &tr("App Store"), MB_OKCANCEL | MB_ICONQUESTION);
                 if r == IDOK {
                     a().ops.insert(p.id.to_uppercase(), (-1.0, "remover".into()));
-                    winget::pedir(&p.id, "msstore", Acao::Desinstalar);
+                    winget::pedir_com_pfn(&p.id, "msstore", Acao::Desinstalar, p.pfn.clone());
                     timer_animacao();
                 }
             }
@@ -2089,7 +2089,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
-/// --teste-acao instalar:ID | atualizar:ID | desinstalar:ID (teste): faz o mesmo que o botão e anota cada passo em
+/// --teste-acao instalar:ID | atualizar:ID | desinstalar:ID [--teste-pfn FAMÍLIA] (teste): faz o mesmo que o botão e anota cada passo em
 /// %LOCALAPPDATA%\WacOS\AppStore\teste-acao.txt; com --fechar, fecha quando o winget termina
 fn teste_acao() {
     // --foto-progresso ID:0.45 (só para a foto): o botão desse app na barra de progresso
@@ -2108,7 +2108,9 @@ fn teste_acao() {
         "atualizar" => atualizar_um(&id, "msstore"),
         "desinstalar" => {
             a().ops.insert(id.clone(), (-1.0, "remover".into()));
-            winget::pedir(&id, "msstore", Acao::Desinstalar);
+            // --teste-pfn: a família de pacote que o botão leva do catálogo
+            let pfn = arg_valor("--teste-pfn").map(|f| vec![f]).unwrap_or_default();
+            winget::pedir_com_pfn(&id, "msstore", Acao::Desinstalar, pfn);
         }
         _ => return,
     }
