@@ -28,6 +28,9 @@ mod colecoes;
 
 const WM_SCAN: u32 = WM_APP + 3;
 const WM_THUMB: u32 = WM_APP + 4;
+/// algo mudou numa pasta da biblioteca (arquivo novo, apagado, renomeado)
+const WM_MUDOU: u32 = WM_APP + 8;
+const TIMER_RECARGA: usize = 91;
 const HEADH: f32 = 40.0;
 const NAMES: [&str; 7] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos", "Memórias", "Lugares"];
 const FILTERS: [&str; 8] = ["Original", "Vívido", "Dramático", "Quente", "Frio", "Mono", "Prata", "Noir"];
@@ -107,6 +110,8 @@ struct App {
     px: i32,
     search: String,
     show_mode: i32,
+    /// a varredura em curso é a automática (pasta mudou): mantém a rolagem e a foto escolhida
+    recarga: bool,
     /// ao entrar em Meses ou em Todas as Fotos por um cartão: (ano, ano*12+mês ou -1) a mostrar no topo
     jump: Option<(i32, i32)>,
     drill_t: u64,
@@ -368,6 +373,55 @@ fn esconder_originais_editados(v: &mut Vec<ItemF>) {
             !editados.contains(&k)
         }
     });
+}
+/// Pastas da biblioteca (as de fotos_pastas, ou Imagens, Vídeos e a mesa) e se cada uma entra com as subpastas
+fn pastas_biblioteca() -> Vec<(String, bool)> {
+    let pastas: Vec<(String, bool)> = comum::ajustes::setting("fotos_pastas", "")
+        .split('|')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|s| (s, true))
+        .collect();
+    if !pastas.is_empty() {
+        return pastas;
+    }
+    let known = |id: &GUID| unsafe {
+        SHGetKnownFolderPath(id, KNOWN_FOLDER_FLAG(0), None)
+            .map(|p| {
+                let s = from_pcwstr(PCWSTR(p.0));
+                CoTaskMemFree(Some(p.0 as *const c_void));
+                s
+            })
+            .unwrap_or_default()
+    };
+    [(known(&FOLDERID_Pictures), true), (known(&FOLDERID_Videos), true), (known(&FOLDERID_Desktop), false)].into_iter().filter(|p| !p.0.is_empty()).collect()
+}
+/// Uma thread por pasta avisa (WM_MUDOU) quando algo muda nela, como a foto nova que o OneDrive acabou de baixar;
+/// a janela espera 4 s sem mudanças e lê a biblioteca de novo. Pasta que não existe (NAS desligado) é tentada a
+/// cada minuto.
+fn vigiar_pastas() {
+    use comum::windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    let h = wnd().0 as usize;
+    for (pasta, sub) in pastas_biblioteca() {
+        std::thread::spawn(move || unsafe {
+            let pw = wz(&pasta);
+            loop {
+                let filtro = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE;
+                let Ok(ch) = FindFirstChangeNotificationW(pc(&pw), sub, filtro) else {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    continue;
+                };
+                while WaitForSingleObject(ch, INFINITE) == WAIT_OBJECT_0 {
+                    let _ = PostMessageW(HWND(h as *mut c_void), WM_MUDOU, WPARAM(0), LPARAM(0));
+                    if FindNextChangeNotification(ch).is_err() {
+                        break;
+                    }
+                }
+                let _ = FindCloseChangeNotification(ch);
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        });
+    }
 }
 fn scan() {
     let h = wnd().0 as usize;
@@ -1654,12 +1708,31 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_SETTINGCHANGE => invalidate(),
             WM_CTLCOLOREDIT => return field_colors(HDC(w_.0 as *mut c_void), if dark() { colorref(30, 30, 30) } else { colorref(255, 255, 255) }),
             WM_SCAN => {
+                let manter = std::mem::take(&mut a().recarga);
+                let sel = sel_path();
                 a().all = *Box::from_raw(l.0 as *mut Vec<ItemF>);
                 a().scanning = false;
                 colecoes::iniciar_gps();
                 filter();
-                a().scroll = scroll_start();
+                if manter {
+                    a().sel = a().shown.iter().position(|&i| a().all[i].path == sel).map_or(-1, |k| k as i32);
+                } else {
+                    a().scroll = scroll_start();
+                }
                 invalidate();
+            }
+            WM_MUDOU => {
+                let _ = SetTimer(h, TIMER_RECARGA, 4000, None);
+            }
+            WM_TIMER if w_.0 == TIMER_RECARGA => {
+                let _ = KillTimer(h, TIMER_RECARGA);
+                if a().scanning || a().ed.on {
+                    let _ = SetTimer(h, TIMER_RECARGA, 4000, None);
+                } else {
+                    a().recarga = true;
+                    a().scanning = true;
+                    scan();
+                }
             }
             WM_THUMB => {
                 let d = *Box::from_raw(l.0 as *mut ThumbData);
@@ -1889,6 +1962,7 @@ fn main() {
         edit_open(&e); // teste: abre o editor nessa foto
     }
     scan();
+    vigiar_pastas();
     show(h, SW_SHOWNORMAL);
     std::process::exit(run());
 }
