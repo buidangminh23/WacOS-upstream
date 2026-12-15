@@ -357,11 +357,14 @@ fn rodar(op: Op) {
     // com a saída num pipe o winget não desenha a barra de progresso: ele roda num pseudoconsole (ConPTY), como num
     // terminal, e a barra é lida dali; sem ConPTY, cai no pipe (só as fases)
     let _vez = VEZ.lock().unwrap_or_else(|e| e.into_inner());
+    let is_uv_upgrade = op.acao == Acao::Atualizar
+        && op.id.eq_ignore_ascii_case("astral-sh.uv")
+        && op.fonte.eq_ignore_ascii_case("winget");
     let t0 = std::time::Instant::now();
     let mut r = unsafe { pty(&args, &mut tratar) };
     // falhou na hora sem dizer nada (visto uma vez logo depois de outra operação): tenta de novo uma vez
     if let Some((code, t)) = &r {
-        if *code != 0 && *code != PORTABLE_INSTALL_FAILED
+        if *code != 0 && !(is_uv_upgrade && *code == PORTABLE_INSTALL_FAILED)
             && t0.elapsed().as_secs() < 3 && !sem_vt(&String::from_utf8_lossy(t)).contains('[')
         {
             std::thread::sleep(std::time::Duration::from_millis(800));
@@ -373,11 +376,7 @@ fn rodar(op: Op) {
         return;
     };
     let mut log = format!("winget {}\n\n", args.join(" "));
-    if code == PORTABLE_INSTALL_FAILED
-        && op.acao == Acao::Atualizar
-        && op.id.eq_ignore_ascii_case("astral-sh.uv")
-        && op.fonte.eq_ignore_ascii_case("winget")
-    {
+    if is_uv_upgrade && code == PORTABLE_INSTALL_FAILED {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let mut retry_args = args.clone();
             retry_args.extend(["--scope", "user"]);
