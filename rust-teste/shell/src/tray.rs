@@ -469,12 +469,9 @@ unsafe extern "system" fn tray_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
             let src = (cd.lpData as *const u8).add(8);
             let msg = *(cd.lpData as *const u32).add(1);
             std::ptr::copy_nonoverlapping(src, &mut n as *mut _ as *mut u8, len);
-            let ours = on_notify(msg, &n);
-            if ours {
-                crate::tray_relay::queue(explorer_tray(), w_, cd);
-                return LRESULT(1);
-            }
-            return LRESULT((forward(m, w_, l).0 != 0) as isize);
+            let known = on_notify(msg, &n);
+            crate::tray_relay::queue(explorer_tray(), w_, cd);
+            return LRESULT(crate::tray_relay::accepted(known, msg) as isize);
         }
         return forward(m, w_, l);
     }
