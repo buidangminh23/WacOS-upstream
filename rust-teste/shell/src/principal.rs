@@ -1603,7 +1603,7 @@ pub fn apply_work_area() {
         return;
     }
     // avisa só as janelas dos apps: o DefWindowProc reencaixa as maximizadas na área nova
-    unsafe extern "system" fn cb2(h: HWND, _: LPARAM) -> BOOL {
+    unsafe extern "system" fn cb2(h: HWND, l: LPARAM) -> BOOL {
         if !IsWindowVisible(h).as_bool() || apps::is_shell_window(h) {
             return TRUE;
         }
@@ -1612,13 +1612,24 @@ pub fn apply_work_area() {
             return TRUE;
         }
         if IsZoomed(h).as_bool() && !palco::estacionada(h) {
-            let _ = SendMessageTimeoutW(h, WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 200, None);
+            (*(l.0 as *mut Vec<isize>)).push(h.0 as isize);
         }
         TRUE
     }
+    let mut maximized: Vec<isize> = Vec::new();
     unsafe {
-        let _ = EnumWindows(Some(cb2), LPARAM(0));
+        let _ = EnumWindows(Some(cb2), LPARAM(&mut maximized as *mut _ as isize));
     }
+    if maximized.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for h in maximized {
+            unsafe {
+                let _ = SendMessageTimeoutW(HWND(h as *mut _), WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 2000, None);
+            }
+        }
+    });
 }
 fn restore() {
     if QUITTING.swap(true, Ordering::Relaxed) {
