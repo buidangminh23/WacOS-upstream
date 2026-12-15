@@ -242,7 +242,7 @@ fn refresh_all() {
     refresh();
 }
 
-fn display_size(bytes: u64) -> String {
+pub(crate) fn display_size(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
         size_txt(bytes)
     } else if bytes >= 1_000_000 {

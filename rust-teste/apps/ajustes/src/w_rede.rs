@@ -1,5 +1,5 @@
 //! Rede e Bluetooth: o que vinha de Rede e internet e Bluetooth e dispositivos do Windows. Detalhes do adaptador
-//! (GetAdaptersAddresses), proxy (Internet Settings do usuário, avisado pelo InternetSetOption do wininet),
+//! (GetAdaptersAddresses), proxy,
 //! esquecer um dispositivo Bluetooth (BluetoothRemoveDevice) e a Reprodução Automática. O que pode deixar o PC sem
 //! internet pergunta antes, com "Não" como padrão.
 #![allow(dead_code)]
@@ -12,7 +12,6 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::NetworkManagement::IpHelper::*;
 use comum::windows::Win32::NetworkManagement::WiFi::*;
 use comum::windows::Win32::Networking::WinSock::*;
-use comum::windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use comum::windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use comum::*;
 
@@ -20,6 +19,8 @@ use crate::modelo::*;
 use crate::paginas::*;
 use crate::w_comum as wc;
 use crate::{open_uri, rebuild};
+
+mod ip;
 
 #[derive(Clone, Default)]
 pub struct Detalhe {
@@ -34,6 +35,12 @@ pub struct Detalhe {
     pub mac: String,
     pub velocidade: u64,
     pub dhcp: bool,
+    interface_guid: Option<GUID>,
+    interface_index: u32,
+    ipv4_prefix: Option<u8>,
+    supported_ip_adapter: bool,
+    ipv4_enabled: bool,
+    ipv6_enabled: bool,
 }
 unsafe fn sockaddr_txt(sa: *const SOCKADDR) -> Option<String> {
     if sa.is_null() {
@@ -76,6 +83,17 @@ pub fn detalhe_de(nome: &str) -> Option<Detalhe> {
             d.up = ad.OperStatus == comum::windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
             d.wifi = ad.IfType == 71;
             d.dhcp = ad.Anonymous2.Flags & 0x4 != 0; // IP_ADAPTER_DHCP_ENABLED
+            let mut interface_guid = GUID::zeroed();
+            if ConvertInterfaceLuidToGuid(&ad.Luid, &mut interface_guid).0 == 0 {
+                d.interface_guid = Some(interface_guid);
+            }
+            d.interface_index = ad.Anonymous1.Anonymous.IfIndex;
+            if d.interface_index == 0 {
+                d.interface_index = ad.Ipv6IfIndex;
+            }
+            d.ipv4_enabled = ad.Anonymous2.Flags & 0x80 != 0;
+            d.ipv6_enabled = ad.Anonymous2.Flags & 0x100 != 0;
+            d.supported_ip_adapter = matches!(ad.IfType, 6 | 71) && (d.ipv4_enabled || d.ipv6_enabled);
             d.velocidade = ad.TransmitLinkSpeed;
             d.mac = ad.PhysicalAddress[..ad.PhysicalAddressLength.min(8) as usize].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":");
             let mut u = ad.FirstUnicastAddress;
@@ -86,6 +104,9 @@ pub fn detalhe_de(nome: &str) -> Option<Detalhe> {
                             d.ipv6.push(t);
                         }
                     } else {
+                        if d.ipv4.is_empty() {
+                            d.ipv4_prefix = Some((*u).OnLinkPrefixLength);
+                        }
                         d.ipv4.push(t);
                     }
                 }
@@ -149,60 +170,28 @@ pub fn detalhe(nome: &str) -> Page {
     lit("Velocidade", velocidade(d.velocidade));
     lit("Hardware", d.descricao.clone());
     p.groups.push(g0(rows));
+    if d.supported_ip_adapter && d.interface_index != 0 && d.interface_guid.is_some() {
+        p.groups.push(g0(ip::rows(&d)));
+    }
+    let metered = metered::row(&d);
+    let advanced = if metered.is_some() { "DNS criptografado" } else { "DNS criptografado e conexão limitada" };
+    if let Some(row) = metered {
+        p.groups.push(g0(vec![row]));
+    }
     p.groups.push(g(vec![
-        wc::so_windows("IP, DNS e conexão limitada", if d.wifi { "ms-settings:network-wifi" } else { "ms-settings:network-ethernet" }, "Endereço manual, DNS criptografado e conexão limitada (pede administrador)"),
+        wc::so_windows(advanced, if d.wifi { "ms-settings:network-wifi" } else { "ms-settings:network-ethernet" }, ""),
     ], "", ""));
     p
 }
 
-// ---- proxy
-const IS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
-fn avisa_proxy() {
-    unsafe {
-        let Ok(m) = LoadLibraryW(w!("wininet.dll")) else { return };
-        if let Some(f) = GetProcAddress(m, s!("InternetSetOptionW")) {
-            let set: unsafe extern "system" fn(*mut c_void, u32, *mut c_void, u32) -> BOOL = std::mem::transmute(f);
-            let _ = set(std::ptr::null_mut(), 39, std::ptr::null_mut(), 0); // INTERNET_OPTION_SETTINGS_CHANGED
-            let _ = set(std::ptr::null_mut(), 37, std::ptr::null_mut(), 0); // INTERNET_OPTION_REFRESH
-        }
-    }
-}
+mod metered;
+mod proxy;
+
 fn proxy_on() -> bool {
-    wc::dword_or(HKEY_CURRENT_USER, IS, "ProxyEnable", 0) != 0
+    proxy::manual_enabled()
 }
 pub fn proxies() -> Page {
-    let mut p = Page::default();
-    p.groups.push(g0(vec![
-        toggle("Proxy da web (HTTP e HTTPS)", proxy_on, |on| {
-            if on && wc::sz(HKEY_CURRENT_USER, IS, "ProxyServer").unwrap_or_default().is_empty() {
-                rebuild();
-                return;
-            }
-            if !wc::confirma("Mudar o proxy?", "Com um proxy errado, os apps e o navegador ficam sem internet. Você pode voltar aqui e desligar.") {
-                rebuild();
-                return;
-            }
-            wc::set_dword(HKEY_CURRENT_USER, IS, "ProxyEnable", on as u32);
-            avisa_proxy();
-            rebuild();
-        }, ""),
-        button("Servidor do proxy", "Editar…", || {
-            let atual = wc::sz(HKEY_CURRENT_USER, IS, "ProxyServer").unwrap_or_default();
-            crate::ask_text(&tr("Servidor do proxy"), &tr("Endereço e porta, por exemplo 192.168.0.10:8080"), "OK", false, std::rc::Rc::new(|t: String| {
-                let t = t.trim().to_string();
-                if !wc::confirma("Mudar o proxy?", "Com um proxy errado, os apps e o navegador ficam sem internet. Você pode voltar aqui e desligar.") {
-                    return;
-                }
-                wc::set_sz(HKEY_CURRENT_USER, IS, "ProxyServer", &t);
-                avisa_proxy();
-                rebuild();
-            }), &atual);
-        }, &wc::sz(HKEY_CURRENT_USER, IS, "ProxyServer").unwrap_or_default()),
-        { let mut r = value_s("Não usar o proxy para", &wc::sz(HKEY_CURRENT_USER, IS, "ProxyOverride").unwrap_or_default()); r.literal_value = true; r },
-        { let mut r = value_s("Configuração automática (PAC)", &wc::sz(HKEY_CURRENT_USER, IS, "AutoConfigURL").unwrap_or_default()); r.literal_value = true; r },
-    ]));
-    p.groups.push(g0(vec![wc::so_windows("Detectar automaticamente e script de configuração", "ms-settings:network-proxy", "")]));
-    p
+    proxy::page()
 }
 /// o grupo novo da página Rede
 pub fn grupo_rede() -> Group {
@@ -210,7 +199,7 @@ pub fn grupo_rede() -> Group {
         link_v("Proxies", || crate::paginas::push_page("Proxies", proxies), 0xE774, C_GRAY, || ligado(proxy_on())),
         wc::so_windows("Modo Avião", "ms-settings:network-airplanemode", ""),
         wc::so_windows("Compartilhamento de Internet", "ms-settings:network-mobilehotspot", "Hotspot móvel"),
-        wc::so_windows("Uso de Dados", "ms-settings:datausage", ""),
+        link("Uso de Dados", || push_page("Uso de Dados", crate::network_usage::page), 0, 0),
         wc::so_windows("Discagem e Celular", "ms-settings:network-cellular", ""),
         wc::so_windows("Configurações de Rede Avançadas", "ms-settings:network-advancedsettings", "Adaptadores, compartilhamento e redefinição de rede (pedem administrador)"),
     ], "Mais", "")

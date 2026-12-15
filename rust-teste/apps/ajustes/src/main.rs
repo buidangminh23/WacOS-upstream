@@ -21,6 +21,7 @@ mod sistema;
 mod storage;
 mod storage_cache;
 mod storage_scan;
+mod network_usage;
 mod w_apps;
 mod w_comum;
 mod w_energia;
