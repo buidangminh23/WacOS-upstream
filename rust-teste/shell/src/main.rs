@@ -64,6 +64,7 @@ mod missioncontrol;
 mod mouse_atalhos;
 mod notarapida;
 mod notificacoes;
+mod obscuring;
 mod palco;
 mod palco_gpu;
 mod pastas;

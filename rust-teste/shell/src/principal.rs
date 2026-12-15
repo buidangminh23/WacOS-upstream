@@ -1933,59 +1933,6 @@ pub(crate) fn check_fullscreen() {
         ilha::set_fullscreen(locked);
     }
 }
-fn covers_work_area(window: RECT, work: RECT) -> bool {
-    let horizontal_margin = (work.right - work.left) / 20;
-    let vertical_margin = (work.bottom - work.top) / 20;
-    window.left <= work.left + horizontal_margin
-        && window.right >= work.right - horizontal_margin
-        && window.top <= work.top + vertical_margin
-        && window.bottom >= work.bottom - vertical_margin
-}
-
-unsafe fn release_obscuring_claude(foreground: HWND) {
-    if foreground != GetForegroundWindow() || !apps::is_app_window(foreground) || IsIconic(foreground).as_bool()
-        || WINDOW_EX_STYLE(GetWindowLongW(foreground, GWL_EXSTYLE) as u32).contains(WS_EX_TOPMOST)
-    {
-        return;
-    }
-    let mut foreground_bounds = RECT::default();
-    if GetWindowRect(foreground, &mut foreground_bounds).is_err() {
-        return;
-    }
-    let monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL);
-    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    if monitor.is_invalid() || !GetMonitorInfoW(monitor, &mut info).as_bool() {
-        return;
-    }
-    let mut foreground_pid = 0;
-    GetWindowThreadProcessId(foreground, Some(&mut foreground_pid));
-    let mut window = GetTopWindow(None).unwrap_or_default();
-    while !window.is_invalid() && window != foreground {
-        let style = WINDOW_EX_STYLE(GetWindowLongW(window, GWL_EXSTYLE) as u32);
-        if !style.contains(WS_EX_TOPMOST) {
-            break;
-        }
-        let next = GetWindow(window, GW_HWNDNEXT).unwrap_or_default();
-        if style.0 & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE).0 == 0 && shell::class_name(window) == "Chrome_WidgetWin_1"
-            && !IsIconic(window).as_bool() && apps::is_app_window(window)
-        {
-            let mut bounds = RECT::default();
-            let mut pid = 0;
-            GetWindowThreadProcessId(window, Some(&mut pid));
-            if pid != foreground_pid && GetWindowRect(window, &mut bounds).is_ok() && covers_work_area(bounds, info.rcWork)
-                && bounds.left < foreground_bounds.right && bounds.right > foreground_bounds.left
-                && bounds.top < foreground_bounds.bottom && bounds.bottom > foreground_bounds.top
-                && apps::is_claude_desktop_window(window)
-                && foreground == GetForegroundWindow()
-                && SetWindowPos(window, foreground, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS).is_ok()
-            {
-                log!("Claude Desktop: cleared stale always-on-top after switching apps");
-            }
-        }
-        window = next;
-    }
-}
-
 unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     // maximizada por cima da barra/do Dock (issue #24)
     if ev == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_WINDOW.0 && !h.0.is_null() && GetAncestor(h, GA_ROOT) == h {
@@ -1995,7 +1942,7 @@ unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: 
         return;
     }
     if ev == EVENT_SYSTEM_FOREGROUND {
-        release_obscuring_claude(h);
+        crate::obscuring::release();
         seletor::foreground(h);
         revelar::foreground(h);
         jogo::foreground(h);
@@ -2680,6 +2627,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                         dynamic_wallpaper();
                     }
                     changed();
+                    crate::obscuring::release();
                     check_fullscreen();
                     hide_taskbars();
                     apply_work_area();
@@ -3181,17 +3129,6 @@ pub fn rodar(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::key_thread_needed;
-
-    #[test]
-    fn claude_full_window_covers_work_area_but_side_panel_does_not() {
-        use super::{covers_work_area, RECT};
-
-        let work = RECT { left: -1920, top: 30, right: 0, bottom: 985 };
-        assert!(covers_work_area(RECT { left: -1928, top: 22, right: 8, bottom: 993 }, work));
-        assert!(!covers_work_area(RECT { left: -480, ..work }, work));
-        assert!(!covers_work_area(RECT { bottom: 600, ..work }, work));
-        assert!(!covers_work_area(RECT { left: 0, right: 1920, ..work }, work));
-    }
 
     #[test]
     fn key_thread_stays_needed_for_custom_shortcuts_and_spotlight_hotkey() {
