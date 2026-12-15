@@ -87,7 +87,10 @@ pub fn render(gen: u32, path: &str, key: &str, px: i32) -> Option<Resultado> {
     unsafe {
         let p = wz(path);
         let f: IShellItemImageFactory = SHCreateItemFromParsingName(pc(&p), None).ok()?;
-        let hb = match f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_RESIZETOFIT | if app { SIIGBF_ICONONLY } else { SIIGBF_THUMBNAILONLY }) {
+        let sz = SIZE { cx: px, cy: px };
+        // arquivo só na nuvem (OneDrive sob demanda): THUMBNAILONLY recusa (WTS_E_DATAFILEUNAVAILABLE) mesmo com a
+        // miniatura no cache do Windows; pega a do cache sem baixar o arquivo
+        let hb = match f.GetImage(sz, SIIGBF_RESIZETOFIT | if app { SIIGBF_ICONONLY } else { SIIGBF_THUMBNAILONLY }).or_else(|e| if app { Err(e) } else { f.GetImage(sz, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY) }) {
             Ok(h) if !h.is_invalid() => h,
             _ => return Some(Resultado { gen, key: key.into(), w: 0, h: 0, bgra: Vec::new(), kind: Kind::Document }),
         };
