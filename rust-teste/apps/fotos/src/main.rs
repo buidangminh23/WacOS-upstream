@@ -289,12 +289,40 @@ fn scan_dir(dir: &std::path::Path, depth: i32, out: &mut Vec<ItemF>, shots_only:
             continue;
         }
         let low = nome.to_lowercase();
-        let shot = low.starts_with("captura de tela") || low.starts_with("screenshot") || dir_s.contains("Screenshots") || dir_s.contains("Capturas");
+        let shot = (low.starts_with("img_") && x == "png")
+            || low.starts_with("captura de tela") || low.starts_with("screenshot") || dir_s.contains("Screenshots") || dir_s.contains("Capturas");
         if shots_only && !shot {
             continue;
         }
         out.push(ItemF { path: e.path().to_string_lossy().into_owned(), time: md.last_write_time(), video: vid, shot });
     }
+}
+/// A biblioteca exportada do Fotos do iPhone traz o original e a versão editada (`IMG_1234_edited.jpeg`); como no
+/// Fotos do Mac, só a editada aparece. O .mov com o mesmo nome de uma foto é o vídeo de uma Live Photo e também fica
+/// escondido.
+fn esconder_originais_editados(v: &mut Vec<ItemF>) {
+    fn chave(p: &str) -> (String, String) {
+        let caminho = std::path::Path::new(p);
+        let pasta = caminho.parent().map(|d| d.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let stem = caminho.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        (pasta, stem)
+    }
+    let editados: std::collections::HashSet<(String, String)> = v
+        .iter()
+        .filter_map(|i| {
+            let (pasta, stem) = chave(&i.path);
+            stem.strip_suffix("_edited").map(|s| (pasta, s.to_string()))
+        })
+        .collect();
+    let fotos: std::collections::HashSet<(String, String)> = v.iter().filter(|i| !i.video).map(|i| chave(&i.path)).collect();
+    v.retain(|i| {
+        let k = chave(&i.path);
+        if i.video {
+            !fotos.contains(&k)
+        } else {
+            !editados.contains(&k)
+        }
+    });
 }
 fn scan() {
     let h = wnd().0 as usize;
@@ -311,13 +339,23 @@ fn scan() {
         };
         let (pics, vids, desk) = (known(&FOLDERID_Pictures), known(&FOLDERID_Videos), known(&FOLDERID_Desktop));
         let mut v = Vec::new();
-        if !pics.is_empty() {
+        let pastas: Vec<String> = comum::ajustes::setting("fotos_pastas", "")
+            .split('|')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !pastas.is_empty() {
+            for d in &pastas {
+                scan_dir(std::path::Path::new(d), 0, &mut v, false);
+            }
+            esconder_originais_editados(&mut v);
+        } else if !pics.is_empty() {
             scan_dir(std::path::Path::new(&pics), 0, &mut v, false);
         }
-        if !vids.is_empty() && !vids.starts_with(&pics) {
+        if pastas.is_empty() && !vids.is_empty() && !vids.starts_with(&pics) {
             scan_dir(std::path::Path::new(&vids), 0, &mut v, false);
         }
-        if !desk.is_empty() {
+        if pastas.is_empty() && !desk.is_empty() {
             scan_dir(std::path::Path::new(&desk), 6, &mut v, true);
         }
         v.sort_by_key(|i| i.time);
