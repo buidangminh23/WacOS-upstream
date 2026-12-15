@@ -74,6 +74,7 @@ mod principal;
 mod progresso;
 mod quicklook;
 mod tray;
+mod tray_relay;
 mod teclas; // atalhos de teclado escolhidos pelo usuário (issue #568)
 mod anim;
 mod backdrop;
