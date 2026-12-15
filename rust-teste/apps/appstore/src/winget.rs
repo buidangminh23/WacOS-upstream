@@ -4,8 +4,12 @@
 //! Nada de conta nem senha: app pago, ou que o winget não consegue pegar sem conta, abre na Microsoft Store.
 
 use std::collections::{HashSet, VecDeque};
-use std::io::Read;
+use std::fs;
+use std::io::{self, Read};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -18,6 +22,9 @@ use comum::windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WM_WINGET: u32 = WM_APP + 41;
 const SEM_JANELA: u32 = 0x0800_0000;
+const PORTABLE_INSTALL_FAILED: u32 = 0x8A15_0052;
+const UV_PACKAGE: &str = "astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe";
+const UV_EXECUTABLES: [&str; 3] = ["uv.exe", "uvx.exe", "uvw.exe"];
 
 #[derive(Clone, Debug, Default)]
 pub struct Atualizacao {
@@ -353,34 +360,46 @@ fn rodar(op: Op) {
     let t0 = std::time::Instant::now();
     let mut r = unsafe { pty(&args, &mut tratar) };
     // falhou na hora sem dizer nada (visto uma vez logo depois de outra operação): tenta de novo uma vez
-    if let Some((false, t)) = &r {
-        if t0.elapsed().as_secs() < 3 && !sem_vt(&String::from_utf8_lossy(t)).contains('[') {
+    if let Some((code, t)) = &r {
+        if *code != 0 && *code != PORTABLE_INSTALL_FAILED
+            && t0.elapsed().as_secs() < 3 && !sem_vt(&String::from_utf8_lossy(t)).contains('[')
+        {
             std::thread::sleep(std::time::Duration::from_millis(800));
             r = unsafe { pty(&args, &mut tratar) };
         }
     }
-    let (ok, tudo) = match r {
-        Some(r) => r,
-        None => {
-            let Some(mut ch) = winget(&args) else {
-                enviar(Resposta::Fim { id: op.id, acao: op.acao, ok: false, msg: "winget".into() });
-                return;
-            };
-            let mut out = ch.stdout.take().unwrap();
-            let mut tudo = Vec::new();
-            let mut buf = [0u8; 4096];
-            loop {
-                let n = match out.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                tudo.extend_from_slice(&buf[..n]);
-                tratar(&String::from_utf8_lossy(&buf[..n]));
-            }
-            (ch.wait().map(|s| s.success()).unwrap_or(false), tudo)
-        }
+    let Some((mut code, mut output)) = r.or_else(|| run_piped(&args, &mut tratar)) else {
+        enviar(Resposta::Fim { id: op.id, acao: op.acao, ok: false, msg: "winget".into() });
+        return;
     };
-    let txt = sem_vt(&String::from_utf8_lossy(&tudo));
+    let mut log = format!("winget {}\n\n", args.join(" "));
+    if code == PORTABLE_INSTALL_FAILED
+        && op.acao == Acao::Atualizar
+        && op.id.eq_ignore_ascii_case("astral-sh.uv")
+        && op.fonte.eq_ignore_ascii_case("winget")
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let mut retry_args = args.clone();
+            retry_args.extend(["--scope", "user"]);
+            let local = Path::new(&local);
+            let package = local.join(r"Microsoft\WinGet\Packages").join(UV_PACKAGE);
+            let result = retry_uv_upgrade(&package, &local.join("Temp"), || {
+                unsafe { pty(&retry_args, &mut tratar) }
+                    .or_else(|| run_piped(&retry_args, &mut tratar))
+            });
+            match result {
+                Ok(Some((retry_code, retry_output))) => {
+                    log.push_str(&sem_vt(&String::from_utf8_lossy(&output)));
+                    log.push_str(&format!("\n\nRetry: winget {}\n\n", retry_args.join(" ")));
+                    code = retry_code;
+                    output = retry_output;
+                }
+                Err(error) => log.push_str(&format!("uv recovery: {error}\n\n")),
+                Ok(None) => {}
+            }
+        }
+    }
+    let txt = sem_vt(&String::from_utf8_lossy(&output));
     // a última linha que diz algo (sem barras de progresso)
     let msg = txt
         .split(['\r', '\n'])
@@ -389,8 +408,173 @@ fn rodar(op: Op) {
         .last()
         .unwrap_or("")
         .to_string();
-    let _ = std::fs::write(crate::loja::pasta().join("ultima-operacao.txt"), format!("winget {}\r\n\r\n{}", args.join(" "), txt.replace('\r', "\n")));
-    enviar(Resposta::Fim { id: op.id, acao: op.acao, ok, msg });
+    log.push_str(&txt);
+    let _ = fs::write(crate::loja::pasta().join("ultima-operacao.txt"), log.replace('\r', "\n"));
+    enviar(Resposta::Fim { id: op.id, acao: op.acao, ok: code == 0, msg });
+}
+
+fn run_piped(args: &[&str], progress: &mut dyn FnMut(&str)) -> Option<(u32, Vec<u8>)> {
+    let mut child = winget(args)?;
+    let mut stdout = child.stdout.take()?;
+    let mut stderr = child.stderr.take()?;
+    let stderr = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.read_to_end(&mut bytes);
+        bytes
+    });
+    let mut output = Vec::new();
+    let mut buffer = [0u8; 4096];
+    while let Ok(count) = stdout.read(&mut buffer) {
+        if count == 0 {
+            break;
+        }
+        let chunk = &buffer[..count];
+        output.extend_from_slice(chunk);
+        progress(&String::from_utf8_lossy(chunk));
+    }
+    let code = child.wait().ok().and_then(|status| status.code()).unwrap_or(1) as u32;
+    output.extend(stderr.join().unwrap_or_default());
+    if code != 0 {
+        output.extend_from_slice(format!("\r\n(exit 0x{code:08X})\r\n").as_bytes());
+    }
+    Some((code, output))
+}
+
+fn retry_uv_upgrade(
+    package: &Path,
+    temp: &Path,
+    retry: impl FnOnce() -> Option<(u32, Vec<u8>)>,
+) -> io::Result<Option<(u32, Vec<u8>)>> {
+    use comum::windows::Win32::Storage::FileSystem::{
+        MoveFileExW, FILE_ATTRIBUTE_REPARSE_POINT, MOVE_FILE_FLAGS,
+    };
+
+    let move_file = |source: &Path, target: &Path| {
+        let source: Vec<_> = source.as_os_str().encode_wide().chain([0]).collect();
+        let target: Vec<_> = target.as_os_str().encode_wide().chain([0]).collect();
+        unsafe { MoveFileExW(PCWSTR(source.as_ptr()), PCWSTR(target.as_ptr()), MOVE_FILE_FLAGS(0)) }
+            .map_err(io::Error::other)
+    };
+    for directory in [package, temp] {
+        let metadata = fs::symlink_metadata(directory)?;
+        if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "unexpected uv recovery directory"));
+        }
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let backup = temp.join(format!("wacos-winget-uv-{}-{stamp}", std::process::id()));
+    fs::create_dir(&backup)?;
+    let mut moved = Vec::new();
+    let result = (|| {
+        for name in UV_EXECUTABLES {
+            let original = package.join(name);
+            let metadata = match fs::symlink_metadata(&original) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "unexpected uv executable path"));
+            }
+            move_file(&original, &backup.join(name))?;
+            moved.push(name);
+        }
+        Ok(if moved.is_empty() { None } else { retry() })
+    })();
+    let updated = matches!(result, Ok(Some((0, _))));
+    let mut restore_error = None;
+    for name in moved {
+        let saved = backup.join(name);
+        if updated {
+            let _ = fs::remove_file(saved);
+        } else {
+            let original = package.join(name);
+            if let Err(error) = move_file(&saved, &original) {
+                restore_error = Some(format!("{name}: {error}; backup: {}", backup.display()));
+            }
+        }
+    }
+    let _ = fs::remove_dir(&backup);
+    if let Some(error) = restore_error {
+        return Err(io::Error::other(error));
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicU32;
+
+    struct TempPackage(PathBuf);
+
+    impl TempPackage {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "wacos-uv-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempPackage {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn uv_upgrade_replaces_a_running_executable() {
+        let temp = TempPackage::new();
+        let package = temp.0.join("package");
+        fs::create_dir(&package).unwrap();
+        let uv = package.join("uv.exe");
+        let ping = Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\ping.exe");
+        fs::copy(ping, &uv).unwrap();
+        let mut running = Command::new(&uv)
+            .args(["-t", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(SEM_JANELA)
+            .spawn()
+            .unwrap();
+        let delete_was_blocked = fs::remove_file(&uv).is_err();
+        let upgraded = retry_uv_upgrade(&package, &temp.0, || {
+            fs::write(&uv, b"new uv").ok()?;
+            Some((0, Vec::new()))
+        });
+        let kept_running = running.try_wait().unwrap().is_none();
+        let _ = running.kill();
+        let _ = running.wait();
+        assert!(delete_was_blocked);
+        assert!(kept_running);
+        assert_eq!(upgraded.unwrap().unwrap().0, 0);
+        assert_eq!(fs::read(uv).unwrap(), b"new uv");
+    }
+
+    #[test]
+    fn uv_upgrade_failure_restores_missing_files_without_replacing_new_ones() {
+        let temp = TempPackage::new();
+        let package = temp.0.join("package");
+        fs::create_dir(&package).unwrap();
+        let uv = package.join("uv.exe");
+        let uvx = package.join("uvx.exe");
+        fs::write(&uv, b"old uv").unwrap();
+        fs::write(&uvx, b"old uvx").unwrap();
+        let failed = retry_uv_upgrade(&package, &temp.0, || {
+            fs::write(&uv, b"new uv").unwrap();
+            Some((1, Vec::new()))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read(uv).unwrap(), b"new uv");
+        assert_eq!(fs::read(uvx).unwrap(), b"old uvx");
+    }
 }
 
 /// tira as sequências de controle do terminal (ESC [ ... letra, ESC ] ... BEL) da saída do ConPTY
@@ -430,8 +614,7 @@ fn sem_vt(t: &str) -> String {
     o
 }
 
-/// roda o winget num pseudoconsole e passa cada pedaço da saída (sem VT) para `cada`; (sucesso, tudo que saiu)
-unsafe fn pty(args: &[&str], cada: &mut dyn FnMut(&str)) -> Option<(bool, Vec<u8>)> {
+unsafe fn pty(args: &[&str], cada: &mut dyn FnMut(&str)) -> Option<(u32, Vec<u8>)> {
     use comum::windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
     use comum::windows::Win32::System::Console::*;
     use comum::windows::Win32::System::Pipes::CreatePipe;
@@ -544,7 +727,7 @@ unsafe fn pty(args: &[&str], cada: &mut dyn FnMut(&str)) -> Option<(bool, Vec<u8
     if cod != 0 {
         tudo.extend_from_slice(format!("\r\n(exit 0x{cod:08X})\r\n").as_bytes());
     }
-    Some((cod == 0, tudo))
+    Some((cod, tudo))
 }
 
 // ---- Abrir: o app no shell:AppsFolder (pela família do pacote ou pelo nome)
