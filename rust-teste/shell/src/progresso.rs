@@ -1017,9 +1017,7 @@ fn on_snap(snap: Vec<WinSnap>) {
         if pids.contains(pid) {
             return true;
         }
-        unsafe {
-            let _ = UnhookWinEvent(*hk);
-        }
+        crate::win_events::unset(*hk);
         false
     });
     st.rows = rows;
@@ -1079,7 +1077,7 @@ fn track(h: HWND) {
         GetWindowThreadProcessId(h, Some(&mut pid));
         let st = s();
         if pid != 0 && !st.loc_hooks.contains_key(&pid) {
-            st.loc_hooks.insert(pid, SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_location), pid, 0, WINEVENT_OUTOFCONTEXT));
+            st.loc_hooks.insert(pid, crate::win_events::set(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, on_location, pid, WINEVENT_OUTOFCONTEXT));
         }
         let _ = SetEvent(HANDLE(WAKE.load(Ordering::SeqCst) as *mut _));
     }
@@ -1245,12 +1243,12 @@ pub fn create(hi: HINSTANCE) -> bool {
         WAKE.store(CreateEventW(None, false, false, None).map(|h| h.0 as isize).unwrap_or(0), Ordering::SeqCst);
         QUIT.store(false, Ordering::SeqCst);
         std::thread::spawn(worker);
-        st.hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
-        st.hook_fg = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+        st.hook = crate::win_events::set(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, on_event, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+        st.hook_fg = crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_event, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
         if shell::sem_proprio() != 0 {
             // GitHub #199: mandar para a Lixeira pela mesa ou pelo Dock abre a janela de progresso aqui dentro do Shell
             // (as operações rodam numa thread própria, a interface segue livre para trocar ela pela do Mac)
-            st.hook_proprio = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_event), GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+            st.hook_proprio = crate::win_events::set(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, on_event, GetCurrentProcessId(), WINEVENT_OUTOFCONTEXT);
         }
         // as que já estavam abertas quando o Shell começou
         let _ = EnumWindows(Some(ja_abertas_cb), LPARAM(0));
@@ -1262,12 +1260,12 @@ pub fn stop() {
     unsafe {
         for hk in [&mut st.hook, &mut st.hook_fg, &mut st.hook_proprio] {
             if !hk.is_invalid() {
-                let _ = UnhookWinEvent(*hk);
+                crate::win_events::unset(*hk);
                 *hk = HWINEVENTHOOK::default();
             }
         }
         for (_, hk) in std::mem::take(&mut st.loc_hooks) {
-            let _ = UnhookWinEvent(hk);
+            crate::win_events::unset(hk);
         }
         // a thread pode estar presa numa chamada da UI Automation a um Explorer travado: não espera por ela
         QUIT.store(true, Ordering::SeqCst);

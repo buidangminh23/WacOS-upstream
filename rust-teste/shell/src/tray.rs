@@ -167,6 +167,10 @@ unsafe fn attach_taskband_observer(taskband: HWND) {
     if s().taskband == taskband || s().badge_message == 0 {
         return;
     }
+    let module = crate::janelas::window_module();
+    if module.is_none() && !taskband.0.is_null() {
+        return;
+    }
     let had_counts = !s().overlay_counts.is_empty();
     detach_taskband_observer();
     if had_counts {
@@ -177,17 +181,13 @@ unsafe fn attach_taskband_observer(taskband: HWND) {
     if thread == 0 {
         return;
     }
-    let module = crate::janelas::load_window_module();
-    if module.is_invalid() {
-        return;
-    }
+    let Some(module) = module else { return };
     if let Some(proc) = GetProcAddress(module, s!("ObserveTaskbarOverlay")) {
         let proc = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT>(proc);
         if let Ok(hook) = SetWindowsHookExW(WH_CALLWNDPROC, Some(proc), HINSTANCE(module.0), thread) {
             s().taskband_hook = hook;
         }
     }
-    let _ = FreeLibrary(module);
 }
 fn find(n: &NotifyIconData32) -> Option<usize> {
     let (flags, guid, hwnd, uid) = (n.flags, n.guid, n.hwnd, n.uid);

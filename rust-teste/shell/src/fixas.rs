@@ -78,7 +78,7 @@ pub fn start() {
         return;
     }
     unsafe {
-        let ev = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, None, Some(on_minimize), GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+        let ev = crate::win_events::set(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, on_minimize, GetCurrentProcessId(), WINEVENT_OUTOFCONTEXT);
         *HOOK.get() = ev.0 as isize;
     }
     if varrer() > 0 {

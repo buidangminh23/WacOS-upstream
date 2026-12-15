@@ -1265,7 +1265,7 @@ fn key_thread() {
         // o vigia do Iniciar do Windows (pedido de 02/12/2026) numa thread só dele: a cada troca de janela da frente ele
         // pergunta o programa dela, e isso na thread do gancho do teclado o atrasava (o Windows pulava a tecla seguinte)
         std::thread::spawn(|| {
-            let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(iniciar_evento), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, iniciar_evento, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
                 DispatchMessageW(&m);
@@ -3067,7 +3067,7 @@ pub fn rodar(args: &[String]) -> i32 {
         }
         crate::fixas::start();
         hide_taskbars();
-        SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_barra_windows), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        crate::win_events::set(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, on_barra_windows, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         if barra_secundaria() {
             secondary_taskbars_on(); // GitHub #14
         } else {
@@ -3093,7 +3093,7 @@ pub fn rodar(args: &[String]) -> i32 {
                 }
             }
         }
-        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT);
+        crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_win_event, 0, WINEVENT_OUTOFCONTEXT);
         jogo::gancho_posicao(on_win_event, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         crate::configuracoes::iniciar();
         SetTimer(g_msg, 1, 1000, None);

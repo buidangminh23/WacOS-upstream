@@ -1309,7 +1309,7 @@ pub fn create(hi: HINSTANCE) -> bool {
         apps::ours().push(st.back);
         st.s.hwnd = st.wnd;
         // sempre ouvindo (barato); o ajuste é lido a cada janela, então ligar e desligar não pede reiniciar o Shell
-        st.hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+        st.hook = crate::win_events::set(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, on_show, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
     }
     true
 }
@@ -1318,7 +1318,7 @@ pub fn stop() {
     let st = g();
     unsafe {
         if !st.hook.is_invalid() {
-            let _ = UnhookWinEvent(st.hook);
+            crate::win_events::unset(st.hook);
             st.hook = HWINEVENTHOOK::default();
         }
         if !st.target.0.is_null() && IsWindow(st.target).as_bool() {

@@ -10,7 +10,8 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
@@ -583,7 +584,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, 
 /// janela de um app recém-aberto aparecia sem a animação de abrir)
 unsafe extern "system" fn on_create(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     let st = s();
-    if obj != OBJID_WINDOW.0 || h.0.is_null() || st.proc_.is_none() || GetAncestor(h, GA_ROOT) != h {
+    if obj != OBJID_WINDOW.0 || h.0.is_null() || st.proc_.is_none() || GetAncestor(h, GA_ROOT) != h || class_of(h) == "ConsoleWindowClass" {
         return;
     }
     let sty = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
@@ -641,6 +642,8 @@ fn carregadora(file: &str) -> String {
 /// cópia com nome próprio em bin\janelas (pela data do arquivo, legível: WacOSWindow-20261201-215518-123.dll): os apps
 /// que já têm uma versão antiga presa carregam esta como outro módulo; reabrir o Shell reaproveita a mesma cópia
 fn own_copy(file: &str, prefix: &str) -> String {
+    static COPYING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = COPYING.lock().unwrap_or_else(|e| e.into_inner());
     let copies = copias_dir();
     let src = format!("{}\\{file}", shell::dir());
     let mut fa = WIN32_FILE_ATTRIBUTE_DATA::default();
@@ -666,10 +669,50 @@ fn own_copy(file: &str, prefix: &str) -> String {
     }
     copy
 }
-pub fn load_window_module() -> HMODULE {
-    let copy = own_copy(DLL_WINDOW, "WacOSWindow");
-    if copy.is_empty() { HMODULE::default() } else { load(&copy) }
+#[allow(dead_code)]
+pub fn window_module() -> Option<HMODULE> {
+    static MODULE: AtomicIsize = AtomicIsize::new(0);
+    static LOADING: AtomicBool = AtomicBool::new(false);
+    let module = MODULE.load(Ordering::Acquire);
+    if module != 0 {
+        return Some(HMODULE(module as *mut _));
+    }
+    if !LOADING.swap(true, Ordering::AcqRel) {
+        std::thread::spawn(|| {
+            let copy = own_copy(DLL_WINDOW, "WacOSWindow");
+            if !copy.is_empty() {
+                MODULE.store(load(&copy).0 as isize, Ordering::Release);
+            }
+            LOADING.store(false, Ordering::Release);
+        });
+    }
+    None
 }
+struct HookFiles {
+    copy: String,
+    copy32: String,
+    loader: String,
+    loader32: String,
+    wow: String,
+    has32: bool,
+    images: Vec<OwnedHandle>,
+}
+fn prepare_hook_files() -> HookFiles {
+    let copy = own_copy(DLL_WINDOW, "WacOSWindow");
+    let mut wow = [0u16; 260];
+    let has32 = unsafe { GetSystemWow64DirectoryW(Some(&mut wow)) } > 0;
+    let copy32 = if has32 { own_copy(DLL_WINDOW32, "WacOSWindow32") } else { String::new() };
+    let loader = carregadora(DLL_GANCHO);
+    let loader32 = if has32 { carregadora(DLL_GANCHO32) } else { String::new() };
+    let images = [&loader, &copy].into_iter().filter_map(|path| validated_image(path)).collect();
+    HookFiles { copy, copy32, loader, loader32, wow: from_w(&wow), has32, images }
+}
+fn validated_image(path: &str) -> Option<OwnedHandle> {
+    let file = std::fs::File::open(path).ok()?;
+    let section = unsafe { CreateFileMappingW(HANDLE(file.as_raw_handle()), None, PAGE_READONLY | SEC_IMAGE, 0, 0, None) }.ok()?;
+    Some(unsafe { OwnedHandle::from_raw_handle(section.0) })
+}
+static PREPARING: AtomicBool = AtomicBool::new(false);
 fn put(dst: &mut [u16; 520], s_: &str) {
     let v: Vec<u16> = s_.encode_utf16().take(519).collect();
     dst[..v.len()].copy_from_slice(&v);
@@ -705,7 +748,7 @@ fn load(path: &str) -> HMODULE {
 }
 pub fn start() {
     let st = s();
-    if !st.dll.is_invalid() {
+    if !st.dll.is_invalid() || PREPARING.load(Ordering::Acquire) {
         return;
     }
     unsafe {
@@ -736,18 +779,29 @@ pub fn start() {
             let _ = EnumWindows(Some(undo_cb), LPARAM(undo as isize));
             return;
         }
-        let copy = own_copy(DLL_WINDOW, "WacOSWindow");
+    }
+    PREPARING.store(true, Ordering::Release);
+    std::thread::spawn(|| {
+        let files = prepare_hook_files();
+        shell::na_interface(Box::new(move || {
+            if PREPARING.swap(false, Ordering::AcqRel) {
+                install_hooks(files);
+            }
+        }));
+    });
+}
+fn install_hooks(files: HookFiles) {
+    let st = s();
+    if !st.dll.is_invalid() {
+        return;
+    }
+    let HookFiles { copy, copy32, loader: gancho, loader32: gancho32, wow, has32: tem32, images } = files;
+    unsafe {
         // sem cópia própria, nada de gancho: o mesmo caminho com outra versão trava os programas
         if copy.is_empty() {
             log!("janelas: não deu para copiar {DLL_WINDOW}");
             return;
         }
-        let mut wow = [0u16; 260];
-        let tem32 = GetSystemWow64DirectoryW(Some(&mut wow)) > 0;
-        let wow = from_w(&wow);
-        let copy32 = if tem32 { own_copy(DLL_WINDOW32, "WacOSWindow32") } else { String::new() };
-        let gancho = carregadora(DLL_GANCHO);
-        let gancho32 = if tem32 { carregadora(DLL_GANCHO32) } else { String::new() };
         if st.mapa_h.is_invalid() {
             if let Ok(m) = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, std::mem::size_of::<GanchoMapa>() as u32, w!("Local\\WacOSGanchoMapa1")) {
                 st.mapa_h = m;
@@ -786,6 +840,7 @@ pub fn start() {
             }
             log!("janelas: sem a carregadora {DLL_GANCHO}: gancho direto (cada versão nova gasta um lugar da tabela)");
         }
+        drop(images);
         if st.proc_.is_none() {
             log!("janelas: {DLL_WINDOW} não encontrada");
             return;
@@ -820,11 +875,11 @@ pub fn start() {
                 }));
             });
         }
-        st.ev = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        st.ev_create = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, None, Some(on_create), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        st.ev = crate::win_events::set(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, on_event, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        st.ev_create = crate::win_events::set(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, on_create, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         st.ev_frente = [
-            SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
-            SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+            crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_event, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+            crate::win_events::set(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, on_event, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
         ];
         let _ = EnumWindows(Some(consider_cb), LPARAM(0));
     }
@@ -899,24 +954,23 @@ fn soltar() {
     st.dll = HMODULE::default(); // a DLL fica carregada (presa) no nosso processo também
 }
 pub fn stop() {
+    PREPARING.store(false, Ordering::Release);
     let st = s();
     if st.dll.is_invalid() {
         return;
     }
-    unsafe {
-        if !st.ev.is_invalid() {
-            let _ = UnhookWinEvent(st.ev);
-            st.ev = HWINEVENTHOOK::default();
-        }
-        if !st.ev_create.is_invalid() {
-            let _ = UnhookWinEvent(st.ev_create);
-            st.ev_create = HWINEVENTHOOK::default();
-        }
-        for e in st.ev_frente.iter_mut() {
-            if !e.is_invalid() {
-                let _ = UnhookWinEvent(*e);
-                *e = HWINEVENTHOOK::default();
-            }
+    if !st.ev.is_invalid() {
+        crate::win_events::unset(st.ev);
+        st.ev = HWINEVENTHOOK::default();
+    }
+    if !st.ev_create.is_invalid() {
+        crate::win_events::unset(st.ev_create);
+        st.ev_create = HWINEVENTHOOK::default();
+    }
+    for e in st.ev_frente.iter_mut() {
+        if !e.is_invalid() {
+            crate::win_events::unset(*e);
+            *e = HWINEVENTHOOK::default();
         }
     }
     // Reiniciando (ShellReiniciar): a DLL fica carregada nos apps e continua cuidando das janelas; o Shell novo assume

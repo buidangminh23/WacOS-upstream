@@ -22,7 +22,7 @@ pub mod rg {
     use comum::windows::Win32::System::Threading::GetCurrentProcessId;
     use comum::windows::Win32::System::WinRT::Direct3D11::*;
     use comum::windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-    use comum::windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+    use comum::windows::Win32::UI::Accessibility::HWINEVENTHOOK;
     use comum::windows::Win32::UI::WindowsAndMessaging::*;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, Weak};
@@ -1475,10 +1475,8 @@ pub mod rg {
         let r = rg();
         if !r.hooks {
             r.hooks = true;
-            unsafe {
-                SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_win_change), 0, 0, WINEVENT_OUTOFCONTEXT);
-                SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER, None, Some(on_win_change), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
-            }
+            crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_win_change, 0, WINEVENT_OUTOFCONTEXT);
+            crate::win_events::set(EVENT_OBJECT_DESTROY, EVENT_OBJECT_REORDER, on_win_change, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
             crate::jogo::gancho_posicao(on_win_change, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()); // sai no modo jogo
         }
         if r.busy {

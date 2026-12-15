@@ -323,11 +323,9 @@ pub fn start() {
     }
     let st = s();
     let f = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-    unsafe {
-        st.hooks[0] = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_event), 0, 0, f);
-        st.hooks[1] = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_event), 0, 0, f);
-        st.hooks[2] = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, None, Some(on_event), 0, 0, f); // destruir, mostrar, esconder
-    }
+    st.hooks[0] = crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_event, 0, f);
+    st.hooks[1] = crate::win_events::set(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, on_event, 0, f);
+    st.hooks[2] = crate::win_events::set(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, on_event, 0, f); // destruir, mostrar, esconder
     jogo::gancho_posicao(on_event, f); // sai no modo jogo (jogo.rs)
     unsafe {
         let _ = EnumWindows(Some(enum_cb), LPARAM(0));
@@ -344,9 +342,7 @@ pub fn stop() {
     let st = s();
     for hk in st.hooks.iter_mut() {
         if !hk.is_invalid() {
-            unsafe {
-                let _ = UnhookWinEvent(*hk);
-            }
+            crate::win_events::unset(*hk);
             *hk = HWINEVENTHOOK::default();
         }
     }
