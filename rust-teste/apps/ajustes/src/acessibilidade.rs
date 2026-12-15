@@ -150,9 +150,7 @@ fn subpage(rows: Vec<Row>, fallback: &str) -> Page {
         refresh_when_idle: Some(Rc::new(|| false)),
         ..Default::default()
     };
-    if !crate::w_comum::settings_only() {
-        page.groups.push(g0(vec![uri("Mais ajustes do Windows…", fallback, 0xE713, C_GRAY)]));
-    }
+    page.groups.push(g0(vec![crate::w_comum::so_windows("Mais ajustes do Windows…", fallback, "")]));
     page
 }
 
@@ -251,17 +249,11 @@ fn high_contrast() -> bool {
 }
 
 fn display() -> Page {
-    let contrast = if crate::w_comum::settings_only() {
-        value("Alto contraste", || active_label(high_contrast()))
-    } else {
-        link_v(
-            "Alto contraste",
-            || open_uri("ms-settings:easeofaccess-highcontrast"),
-            0xE793,
-            C_GRAY,
-            || active_label(high_contrast()),
-        )
-    };
+    let contrast = crate::w_comum::so_windows(
+        "Alto contraste",
+        "ms-settings:easeofaccess-highcontrast",
+        &active_label(high_contrast()),
+    );
     subpage(
         vec![
             reg_toggle(
@@ -420,14 +412,11 @@ fn launch(exe: &str, fallback: &str) {
 }
 
 fn open_accessibility_fallback(uri: &str) {
-    if crate::w_comum::settings_only() {
-        app2d::message_box(
-            &tr("Este ajuste precisa da interface do Windows."),
-            &tr("Configurações do Windows"),
-            MB_OK | MB_ICONINFORMATION,
-        );
-    } else {
-        open_uri(uri);
+    if !crate::w_comum::prefer_wacos_settings() || crate::w_comum::confirma(
+        "Abrir as Configurações do Windows?",
+        "Este ajuste precisa da interface do Windows.",
+    ) {
+        crate::open_windows_settings(uri);
     }
 }
 
@@ -574,14 +563,11 @@ fn narrator() -> Page {
     const URI: &str = "ms-settings:easeofaccess-narrator";
     let mut page = assistive_page("Narrador", "Narrator.exe", URI, stop_narrator);
     page.groups[0].rows.push(value("Iniciar após entrar", || active_label(narrator_startup())));
-    if !crate::w_comum::settings_only() {
-        page.groups[0].rows.push(uri(
-            "Inicialização do Narrador",
-            "ms-settings:easeofaccess-narrator-isautostartenabled",
-            0xE713,
-            C_GRAY,
-        ));
-    }
+    page.groups[0].rows.push(crate::w_comum::so_windows(
+        "Inicialização do Narrador",
+        "ms-settings:easeofaccess-narrator-isautostartenabled",
+        "",
+    ));
     page
 }
 
@@ -684,9 +670,7 @@ fn captions() -> Page {
         || launch("LiveCaptions.exe", URI),
         "",
     )];
-    if !crate::w_comum::settings_only() {
-        rows.push(uri("Estilo das legendas", URI, 0xE713, C_GRAY));
-    }
+    rows.push(crate::w_comum::so_windows("Estilo das legendas", URI, ""));
     subpage(rows, URI)
 }
 
@@ -985,9 +969,7 @@ fn voice() -> Page {
         || launch("voiceaccess.exe", URI),
         "",
     )];
-    if !crate::w_comum::settings_only() {
-        rows.push(uri("Ajustes de fala", URI, 0xE720, C_GRAY));
-    }
+    rows.push(crate::w_comum::so_windows("Ajustes de fala", URI, ""));
     subpage(rows, URI)
 }
 

@@ -45,6 +45,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("idiomaexibicao", "geral", Pagina("Idioma de exibição do Windows", crate::w_hora::display_language)),
         ("formatosregiao", "geral", Pagina("Mais formatos", crate::w_hora::regional_formats)),
         ("vpn", "rede", Pagina("VPN", crate::w_rede::vpn)),
+        ("hotspot", "rede", Pagina("Compartilhamento de Internet", crate::w_rede::hotspot)),
         ("aplicativos", "geral", apps),
         ("instalados", "geral", Instalados),
         ("windowsupdate", "geral", wu),
@@ -116,6 +117,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:availablenetworks", "wifi", Nada),
         ("ms-settings:network-proxy", "rede", proxy),
         ("ms-settings:network-vpn", "rede", Pagina("VPN", crate::w_rede::vpn)),
+        ("ms-settings:network-mobilehotspot", "rede", Pagina("Compartilhamento de Internet", crate::w_rede::hotspot)),
         ("ms-settings:datausage", "rede", Pagina("Uso de Dados", crate::network_usage::page)),
         // Personalização
         ("ms-settings:personalization", "fundo", Nada),
@@ -273,7 +275,7 @@ pub fn is_native_settings_uri(uri: &str) -> bool {
             | "ms-settings:devices-touchpad" | "ms-settings:printers"
             | "ms-settings:typing" | "ms-settings:network" | "ms-settings:network-status"
             | "ms-settings:network-wifi" | "ms-settings:network-wifisettings"
-            | "ms-settings:network-ethernet" | "ms-settings:network-proxy" | "ms-settings:network-vpn" | "ms-settings:datausage"
+            | "ms-settings:network-ethernet" | "ms-settings:network-proxy" | "ms-settings:network-vpn" | "ms-settings:network-mobilehotspot" | "ms-settings:datausage"
             | "ms-settings:personalization-background" | "ms-settings:personalization-colors"
             | "ms-settings:colors" | "ms-settings:themes"
             | "ms-settings:appsfeatures" | "ms-settings:installed-apps"

@@ -230,22 +230,18 @@ impl Escondido for std::process::Command {
 
 // ---- o que só o Windows deixa mudar
 /// linha com a explicação e o botão "Abrir no Windows…" que leva à página certa do Configurações
-pub fn settings_only() -> bool {
+pub fn prefer_wacos_settings() -> bool {
     crate::setting("settings_in_wacos", "1") == "1"
 }
 
-pub fn managed_settings_row(label: &str, detail: &str) -> Row {
-    let mut row = value_s(label, "Interface do Windows");
-    row.detail = detail.to_string();
-    row
-}
-
 pub fn so_windows(label: &str, uri: &str, detail: &str) -> Row {
-    if settings_only() && crate::w_mapa::windows_settings_uri(uri) {
-        return managed_settings_row(label, detail);
-    }
+    let open: fn(&str) = if crate::w_mapa::windows_settings_uri(uri) {
+        crate::open_windows_settings
+    } else {
+        crate::open_uri
+    };
     let u = uri.to_string();
-    button(label, "Abrir no Windows…", move || crate::open_uri(&u), detail)
+    button(label, "Abrir no Windows…", move || open(&u), detail)
 }
 /// "Ligado"/"Desligado" para valores só de leitura
 pub fn ligado(on: bool) -> String {

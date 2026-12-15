@@ -20,7 +20,11 @@ use crate::paginas::*;
 use crate::w_comum as wc;
 use crate::{open_uri, rebuild};
 
+mod doh;
 mod ip;
+mod hotspot;
+
+pub fn hotspot() -> Page { hotspot::page() }
 mod vpn;
 
 pub fn vpn() -> Page { vpn::page() }
@@ -177,13 +181,26 @@ pub fn detalhe(nome: &str) -> Page {
         p.groups.push(g0(ip::rows(&d)));
     }
     let metered = metered::row(&d);
-    let advanced = if metered.is_some() { "DNS criptografado" } else { "DNS criptografado e conexão limitada" };
+    let encrypted_dns = doh::row(&d);
+    let has_metered = metered.is_some();
+    let has_encrypted_dns = encrypted_dns.is_some();
+    if let Some(row) = encrypted_dns {
+        p.groups.push(g0(vec![row]));
+    }
     if let Some(row) = metered {
         p.groups.push(g0(vec![row]));
     }
-    p.groups.push(g(vec![
-        wc::so_windows(advanced, if d.wifi { "ms-settings:network-wifi" } else { "ms-settings:network-ethernet" }, ""),
-    ], "", ""));
+    let advanced = match (has_encrypted_dns, has_metered) {
+        (true, true) => None,
+        (true, false) => Some("Conexão limitada"),
+        (false, true) => Some("DNS criptografado"),
+        (false, false) => Some("DNS criptografado e conexão limitada"),
+    };
+    if let Some(advanced) = advanced {
+        p.groups.push(g0(vec![
+            wc::so_windows(advanced, if d.wifi { "ms-settings:network-wifi" } else { "ms-settings:network-ethernet" }, ""),
+        ]));
+    }
     p
 }
 
@@ -201,7 +218,7 @@ pub fn grupo_rede() -> Group {
     g(vec![
         link_v("Proxies", || crate::paginas::push_page("Proxies", proxies), 0xE774, C_GRAY, || ligado(proxy_on())),
         wc::so_windows("Modo Avião", "ms-settings:network-airplanemode", ""),
-        wc::so_windows("Compartilhamento de Internet", "ms-settings:network-mobilehotspot", "Hotspot móvel"),
+        link("Compartilhamento de Internet", || push_page("Compartilhamento de Internet", hotspot), 0xE968, C_BLUE),
         link("VPN", || push_page("VPN", vpn), 0xE72E, C_BLUE),
         link("Uso de Dados", || push_page("Uso de Dados", crate::network_usage::page), 0, 0),
         wc::so_windows("Discagem e Celular", "ms-settings:network-cellular", ""),

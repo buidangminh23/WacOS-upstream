@@ -501,37 +501,47 @@ pub fn open_uri(u: &str) {
     if modo_foto() {
         return;
     }
-    if w_mapa::windows_settings_uri(u) {
-        if w_comum::settings_only() {
-            if !w_mapa::is_native_settings_uri(u) || !w_mapa::abrir(u) {
-                app2d::message_box(
-                    &tr("Este ajuste precisa da interface do Windows."),
-                    &tr("Configurações do Windows"),
-                    MB_OK | MB_ICONINFORMATION,
-                );
-            }
+    if !w_mapa::windows_settings_uri(u) {
+        shell_open(u, None);
+        return;
+    }
+    if w_comum::prefer_wacos_settings() {
+        if w_mapa::is_native_settings_uri(u) && w_mapa::abrir(u) {
             return;
         }
-        // o Shell deixa este Configurações do Windows aberto (com "ajustes_no_lugar_windows" ligado, ele trocaria
-        // pelo nosso Ajustes): foi pedido daqui, de propósito
-        if let Some(sh) = paginas2::shell_msg_window() {
-            unsafe {
-                let _ = PostMessageW(sh, reg_msg("WacOSConfiguracoesDoWindows"), WPARAM(0), LPARAM(0));
-            }
+        if !w_comum::confirma(
+            "Abrir as Configurações do Windows?",
+            "Este ajuste precisa da interface do Windows.",
+        ) {
+            return;
         }
+    }
+    open_windows_settings(u);
+}
+
+pub fn open_windows_settings(u: &str) {
+    if modo_foto() || !w_mapa::windows_settings_uri(u) {
+        return;
+    }
+    // o Shell deixa este Configurações do Windows aberto (com "ajustes_no_lugar_windows" ligado, ele trocaria
+    // pelo nosso Ajustes): foi pedido daqui, de propósito
+    if let Some(sh) = paginas2::shell_msg_window() {
         unsafe {
-            let ok = (|| -> Result<()> {
-                let am: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
-                let uw = wz(u);
-                let it: IShellItem = SHCreateItemFromParsingName(pc(&uw), None)?;
-                let arr: IShellItemArray = SHCreateShellItemArrayFromShellItem(&it)?;
-                let _ = CoAllowSetForegroundWindow(&am, None);
-                am.ActivateForProtocol(w!("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"), &arr)?;
-                Ok(())
-            })();
-            if ok.is_ok() {
-                return;
-            }
+            let _ = PostMessageW(sh, reg_msg("WacOSConfiguracoesDoWindows"), WPARAM(0), LPARAM(0));
+        }
+    }
+    unsafe {
+        let ok = (|| -> Result<()> {
+            let am: IApplicationActivationManager = CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)?;
+            let uw = wz(u);
+            let it: IShellItem = SHCreateItemFromParsingName(pc(&uw), None)?;
+            let arr: IShellItemArray = SHCreateShellItemArrayFromShellItem(&it)?;
+            let _ = CoAllowSetForegroundWindow(&am, None);
+            am.ActivateForProtocol(w!("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"), &arr)?;
+            Ok(())
+        })();
+        if ok.is_ok() {
+            return;
         }
     }
     shell_open(u, None);

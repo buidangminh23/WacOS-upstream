@@ -9,13 +9,17 @@ use comum::windows::Win32::UI::Shell::{
     AT_FILEEXTENSION, AT_URLPROTOCOL,
 };
 use comum::windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK};
-use comum::{app2d, from_w, pc, tr, wz};
+use comum::{app2d, file_associations, from_w, pc, tr, wz};
 
 use crate::modelo::{Page, Row};
-use crate::paginas::{button, g, g0, note, value_s};
+use crate::paginas::{button, g, g0, link_v, note, value_s};
 use crate::{ask_text, push, w_comum};
 
 const TITLE: &str = "Aplicativos Padrão";
+const FINDER: &str = "Escolher para o Finder…";
+const WINDOWS_DEFAULT: &str = "Padrão do Windows";
+const SAVE_FAILED: &str = "Não foi possível salvar a escolha do Finder.";
+const UNAVAILABLE: &str = "O aplicativo escolhido não está mais disponível.";
 const PROMPT: &str = "Digite uma extensão ou um protocolo, como .pdf ou https.";
 const PROTOCOLS: &[&str] = &["https", "http", "mailto"];
 const FILES: &[&str] = &[
@@ -130,16 +134,163 @@ fn current_default(
     name.map(Some).ok_or(())
 }
 
-fn association_row(registration: &IApplicationAssociationRegistration, key: &str) -> Row {
-    match current_default(registration, key) {
-        Ok(Some(name)) => {
-            let mut row = value_s(key, &name);
-            row.literal_value = true;
-            row
-        }
-        Ok(None) => value_s(key, "Sem aplicativo padrão"),
-        Err(()) => value_s(key, "Indisponível"),
+fn association_value(
+    registration: Option<&IApplicationAssociationRegistration>,
+    key: &str,
+) -> String {
+    match registration.map(|registrar| current_default(registrar, key)) {
+        Some(Ok(Some(name))) => name,
+        Some(Ok(None)) => tr("Sem aplicativo padrão"),
+        _ => tr("Indisponível"),
     }
+}
+
+fn protocol_row(registration: Option<&IApplicationAssociationRegistration>, key: &str) -> Row {
+    w_comum::so_windows(
+        key,
+        "ms-settings:defaultapps",
+        &association_value(registration, key),
+    )
+}
+
+fn file_row(registration: Option<&IApplicationAssociationRegistration>, key: &'static str) -> Row {
+    let name = association_value(registration, key);
+    let mut row = link_v(
+        key,
+        move || push(key, Rc::new(move || file_detail(key))),
+        0,
+        0,
+        move || name.clone(),
+    );
+    row.literal_value = true;
+    row.detail = FINDER.to_string();
+    row
+}
+
+struct Candidate {
+    id: String,
+    label: String,
+}
+
+fn candidates(key: &str) -> comum::windows::core::Result<Vec<Candidate>> {
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for handler in file_associations::handlers(key)? {
+        let Some(id) = file_associations::handler_id(&handler) else {
+            continue;
+        };
+        if let Some(label) = file_associations::handler_label(&handler) {
+            if !candidates
+                .iter()
+                .any(|candidate| candidate.id.eq_ignore_ascii_case(&id))
+            {
+                candidates.push(Candidate { id, label });
+            }
+        }
+    }
+    candidates.sort_by_cached_key(|item| item.label.to_lowercase());
+    Ok(candidates)
+}
+
+fn save_choice(key: &str, id: Option<&str>) {
+    if crate::modo_foto() {
+        return;
+    }
+    let result = if id.is_some_and(|id| {
+        candidates(key).map_or(true, |apps| {
+            !apps.iter().any(|app| app.id.eq_ignore_ascii_case(id))
+        })
+    }) {
+        Err(UNAVAILABLE)
+    } else {
+        file_associations::set_selection(key, id).map_err(|_| SAVE_FAILED)
+    };
+    if let Err(message) = result {
+        app2d::message_box(&tr(message), &tr(TITLE), MB_OK | MB_ICONWARNING);
+    }
+    crate::rebuild();
+}
+
+fn setting_value(label: &str, value: &str) -> Row {
+    let mut row = value_s(label, value);
+    row.literal_value = true;
+    row
+}
+
+fn file_detail(key: &str) -> Page {
+    let mut page = Page::default();
+    let windows_default = association_value(registration().as_ref(), key);
+    page.groups.push(g0(vec![
+        setting_value(WINDOWS_DEFAULT, &windows_default),
+        change_link(),
+    ]));
+    let selected = match file_associations::selection(key) {
+        Ok(selected) => selected,
+        Err(_) => {
+            page.groups
+                .push(g0(vec![note("Não foi possível ler a escolha do Finder.")]));
+            return page;
+        }
+    };
+    let mut state = Vec::new();
+    if selected.is_some() {
+        let key = key.to_owned();
+        state.push(button(
+            "Remover escolha do Finder",
+            "Restaurar",
+            move || save_choice(&key, None),
+            "",
+        ));
+    }
+    let apps = match candidates(key) {
+        Ok(apps) => apps,
+        Err(_) => {
+            state.push(note(
+                "Não foi possível consultar os aplicativos compatíveis.",
+            ));
+            page.groups.push(g0(state));
+            return page;
+        }
+    };
+    let selected_label = selected
+        .as_deref()
+        .and_then(|id| apps.iter().find(|app| app.id.eq_ignore_ascii_case(id)));
+    let effective = match (&selected, selected_label) {
+        (None, _) => tr("Padrão do Finder"),
+        (_, Some(app)) => app.label.clone(),
+        _ => tr(UNAVAILABLE),
+    };
+    state.insert(0, setting_value("Abrir no Finder", &effective));
+    page.groups.push(g0(state));
+    if apps.is_empty() {
+        page.groups
+            .push(g0(vec![note("Nenhum aplicativo compatível encontrado.")]));
+        return page;
+    }
+    let rows = apps
+        .iter()
+        .map(|app| {
+            let repeated_label = apps
+                .iter()
+                .filter(|other| other.label.eq_ignore_ascii_case(&app.label))
+                .count()
+                > 1;
+            let detail = if repeated_label { app.id.as_str() } else { "" };
+            let key = key.to_owned();
+            let id = app.id.clone();
+            button(
+                &app.label,
+                "Selecionar",
+                move || save_choice(&key, Some(&id)),
+                detail,
+            )
+        })
+        .collect();
+    page.groups.push(g(
+        rows,
+        "Aplicativos compatíveis",
+        "Esta escolha vale ao abrir arquivos com esta extensão no Finder.",
+    ));
+    page
 }
 
 fn change_link() -> Row {
@@ -164,16 +315,12 @@ fn lookup() {
             push(
                 "Consultar associação",
                 Rc::new(move || {
-                    let mut page = Page::default();
-                    if let Some(registration) = registration() {
-                        page.groups
-                            .push(g0(vec![association_row(&registration, &key)]));
-                    } else {
-                        page.groups.push(g0(vec![note(
-                            "Não foi possível consultar os aplicativos padrão.",
-                        )]));
+                    if key.starts_with('.') {
+                        return file_detail(&key);
                     }
-                    page.groups.push(g0(vec![change_link()]));
+                    let mut page = Page::default();
+                    page.groups
+                        .push(g0(vec![protocol_row(registration().as_ref(), &key)]));
                     page
                 }),
             );
@@ -184,35 +331,30 @@ fn lookup() {
 
 pub fn default_apps() -> Page {
     let mut page = Page::default();
-    if let Some(registration) = registration() {
-        page.groups.push(g(
-            PROTOCOLS
-                .iter()
-                .map(|key| association_row(&registration, key))
-                .collect(),
-            "Protocolos",
-            "",
-        ));
-        page.groups.push(g(
-            FILES
-                .iter()
-                .map(|key| association_row(&registration, key))
-                .collect(),
-            "Tipos de arquivo",
-            "",
-        ));
-        page.groups.push(g0(vec![button(
-            "Consultar associação",
-            "Consultar",
-            lookup,
-            "",
-        )]));
-    } else {
-        page.groups.push(g0(vec![note(
-            "Não foi possível consultar os aplicativos padrão.",
-        )]));
-    }
     page.groups.push(g0(vec![change_link()]));
+    let registration = registration();
+    page.groups.push(g(
+        PROTOCOLS
+            .iter()
+            .map(|key| protocol_row(registration.as_ref(), key))
+            .collect(),
+        "Protocolos",
+        "",
+    ));
+    page.groups.push(g(
+        FILES
+            .iter()
+            .map(|key| file_row(registration.as_ref(), key))
+            .collect(),
+        "Tipos de arquivo",
+        "",
+    ));
+    page.groups.push(g0(vec![button(
+        "Consultar associação",
+        "Consultar",
+        lookup,
+        "",
+    )]));
     page
 }
 

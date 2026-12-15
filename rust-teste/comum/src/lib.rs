@@ -23,6 +23,7 @@ pub mod cidades;
 pub mod cjk;
 pub mod ctxmenu;
 pub mod cursor;
+pub mod file_associations;
 pub mod modernos; // comandos do menu moderno do Windows 11 (issue #559)
 pub mod gpu;
 pub mod icones_online;

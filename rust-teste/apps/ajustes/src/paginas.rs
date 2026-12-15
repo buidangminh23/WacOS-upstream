@@ -98,8 +98,8 @@ pub fn uri(label: &str, u: &str, icon: u16, color: u32) -> Row {
         let route = u.to_string();
         return link(label, move || { crate::w_mapa::abrir(&route); }, icon, color);
     }
-    if crate::w_comum::settings_only() && crate::w_mapa::windows_settings_uri(u) {
-        let mut row = crate::w_comum::managed_settings_row(label, "");
+    if crate::w_mapa::windows_settings_uri(u) {
+        let mut row = crate::w_comum::so_windows(label, u, "");
         row.icon = icon;
         row.icon_color = color;
         return row;
