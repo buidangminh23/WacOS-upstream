@@ -94,12 +94,35 @@ fn existing_store_window() -> Option<HWND> {
 enum SidebarIcon {
     Star,
     Controller,
+    Joystick,
     Palette,
+    Paintbrush,
     PaperPlane,
+    PaperPlaneUp,
     Play,
+    Rocket,
     Braces,
+    Hammer,
     Grid,
     Download,
+    DownloadTray,
+}
+
+impl SidebarIcon {
+    fn for_visual(self, visual: Visual) -> Self {
+        if visual != Visual::Golden {
+            return self;
+        }
+        match self {
+            Self::Controller => Self::Joystick,
+            Self::Palette => Self::Paintbrush,
+            Self::PaperPlane => Self::PaperPlaneUp,
+            Self::Play => Self::Rocket,
+            Self::Braces => Self::Hammer,
+            Self::Download => Self::DownloadTray,
+            other => other,
+        }
+    }
 }
 
 const ABAS: [(&str, SidebarIcon); 8] = [
@@ -1191,6 +1214,10 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
     const STROKE: f32 = 1.2;
 
     let point = |(x, y)| pt(center.x + x, center.y + y);
+    let tilted = |(x, y): (f32, f32)| {
+        let scale = std::f32::consts::FRAC_1_SQRT_2;
+        point(((x - y) * scale, (x + y) * scale))
+    };
     let rect = |left, top, right, bottom| rf(center.x + left, center.y + top, center.x + right, center.y + bottom);
     let curve = |sink: &ID2D1GeometrySink, a, b, c| unsafe {
         sink.AddBezier(&D2D1_BEZIER_SEGMENT {
@@ -1230,6 +1257,21 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
                 sidebar_circle(sink, point((5.6, -2.4)), 0.85);
             });
         }
+        SidebarIcon::Joystick => {
+            paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+                sidebar_polygon(
+                    sink,
+                    &[(-8.15, 1.0), (0.0, -3.3), (8.15, 1.0), (0.0, 5.15)].map(point),
+                );
+                sink.BeginFigure(point((-8.15, 3.5)), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddLines(&[(0.0, 7.6), (8.15, 3.5)].map(point));
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                sink.BeginFigure(point((0.0, 0.5)), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddLine(point((0.0, -5.0)));
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            });
+            circle(point((0.0, -6.0)), 1.9, color, true, 0.0);
+        }
         SidebarIcon::Palette => {
             paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
                 sink.BeginFigure(point((0.15, -7.0)), D2D1_FIGURE_BEGIN_HOLLOW);
@@ -1245,6 +1287,22 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
                 circle(point(dot), 0.72, color, true, 0.0);
             }
         }
+        SidebarIcon::Paintbrush => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+            sidebar_polygon(
+                sink,
+                &[
+                    (-4.05, -6.2), (-2.5, -7.6), (3.85, -7.6), (3.85, -2.7),
+                    (1.3, -0.6), (1.5, 7.2), (0.6, 8.0), (-0.7, 8.0),
+                    (-1.45, 7.2), (-1.25, -0.6), (-4.05, -2.7),
+                ].map(tilted),
+            );
+            sink.BeginFigure(tilted((-3.95, -3.75)), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLine(tilted((3.75, -3.75)));
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.BeginFigure(tilted((0.95, -7.55)), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLine(tilted((0.95, -5.25)));
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        }),
         SidebarIcon::PaperPlane => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
             sidebar_polygon(
                 sink,
@@ -1254,9 +1312,33 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
             sink.AddLine(point((4.5, -0.45)));
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
         }),
+        SidebarIcon::PaperPlaneUp => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+            sidebar_polygon(
+                sink,
+                &[(-7.5, -1.0), (7.5, -7.2), (2.0, 7.05), (-0.4, 1.0)].map(point),
+            );
+            sink.BeginFigure(point((-0.4, 1.0)), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLine(point((4.75, -4.25)));
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        }),
         SidebarIcon::Play => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
             sidebar_polygon(sink, &[(-4.6, -6.6), (6.1, 0.0), (-4.6, 6.6)].map(point));
         }),
+        SidebarIcon::Rocket => {
+            paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+                sidebar_polygon(sink, &[
+                    (0.0, -9.0), (2.8, -6.4), (3.95, -2.8), (3.8, 1.0),
+                    (5.4, 3.2), (5.4, 6.15), (2.0, 4.55), (-2.0, 4.55),
+                    (-5.4, 6.15), (-5.4, 3.2), (-3.8, 1.0), (-3.95, -2.8), (-2.8, -6.4),
+                ].map(tilted));
+                for (x, length) in [(-1.95, 1.5), (0.0, 3.0), (1.95, 1.5)] {
+                    sink.BeginFigure(tilted((x, 5.95)), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink.AddLine(tilted((x, 5.95 + length)));
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                }
+            });
+            circle(tilted((0.0, -2.45)), 1.35, color, false, STROKE);
+        }
         SidebarIcon::Braces => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
             for side in [-1.0, 1.0] {
                 let p = |x: f32, y: f32| (x * side, y);
@@ -1270,6 +1352,14 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
                 sink.EndFigure(D2D1_FIGURE_END_OPEN);
             }
         }),
+        SidebarIcon::Hammer => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+            sidebar_polygon(sink, &[
+                (-1.35, 8.9), (1.35, 8.9), (1.35, -1.9), (3.4, -1.9),
+                (3.4, -0.65), (5.75, -0.65), (5.75, -4.65), (3.35, -4.65),
+                (2.15, -5.45), (-3.5, -5.45), (-5.95, -3.9), (-6.2, -2.8),
+                (-3.8, -3.4), (-1.35, -2.05),
+            ].map(tilted));
+        }),
         SidebarIcon::Grid => {
             for (left, top) in [(-7.6, -7.6), (1.4, -7.6), (-7.6, 1.4), (1.4, 1.4)] {
                 stroke_rect(rect(left, top, left + 6.2, top + 6.2), color, 1.25, STROKE);
@@ -1281,6 +1371,25 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
                 (-0.73, -4.6), (0.73, -4.6), (0.73, 2.0), (2.93, -0.05), (3.91, 1.0),
                 (0.0, 4.85), (-3.91, 1.0), (-2.93, -0.05), (-0.73, 2.0),
             ].map(point));
+        }),
+        SidebarIcon::DownloadTray => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+            sink.BeginFigure(point((-3.5, -2.8)), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLine(point((-5.0, -2.8)));
+            curve(sink, (-6.05, -2.8), (-6.7, -2.1), (-6.7, -1.05));
+            sink.AddLine(point((-6.7, 4.9)));
+            curve(sink, (-6.7, 6.35), (-6.0, 7.0), (-4.75, 7.0));
+            sink.AddLine(point((4.75, 7.0)));
+            curve(sink, (6.0, 7.0), (6.7, 6.35), (6.7, 4.9));
+            sink.AddLine(point((6.7, -1.05)));
+            curve(sink, (6.7, -2.1), (6.05, -2.8), (5.0, -2.8));
+            sink.AddLine(point((3.5, -2.8)));
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.BeginFigure(point((0.0, -8.0)), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLine(point((0.0, 2.55)));
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.BeginFigure(point((-3.15, -0.55)), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLines(&[(0.0, 2.55), (3.15, -0.55)].map(point));
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
         }),
     }
 }
@@ -1346,7 +1455,7 @@ fn paint_lateral(h: f32) {
         } else if quente(K::Aba, &i.to_string()) {
             fill(r, if d { rgb(255, 255, 255, 0.05) } else { rgb(0, 0, 0, 0.035) }, rad);
         }
-        paint_sidebar_icon(icon, pt(r.left + 16.0, (r.top + r.bottom) / 2.0), c.azul);
+        paint_sidebar_icon(icon.for_visual(v), pt(r.left + 16.0, (r.top + r.bottom) / 2.0), c.azul);
         let mut label_end = r.right - 8.0;
         if matches!(icon, SidebarIcon::Download) && !a().atualizacoes.is_empty() {
             let n = a().atualizacoes.len().to_string();
