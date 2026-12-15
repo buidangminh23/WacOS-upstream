@@ -98,7 +98,9 @@ if ($daUpstream.Count) {
 Anota 'applying and verifying the local package...'
 $setup = Join-Path $dist 'WacOSSetup.exe'
 if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { Erro 'the local package is missing WacOSSetup.exe' }
-$expectedVersion = Get-Content -LiteralPath (Join-Path $dist 'bin\versao.txt') -TotalCount 1
+$versionInfo = @(Get-Content -LiteralPath (Join-Path $dist 'bin\versao.txt'))
+if ($versionInfo -notcontains 'local-setup-update=1') { Erro 'the local package does not support the native updater; nothing was installed' }
+$expectedVersion = $versionInfo[0]
 $result = Join-Path $env:TEMP ('wacos-update-result-' + [guid]::NewGuid().ToString('N'))
 $installArgs = @($setup, $dist, $result, $registro) | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }
 $installStep = '$setup, $directory, $result, $log = ' + ($installArgs -join ', ') + "`n" + @'
