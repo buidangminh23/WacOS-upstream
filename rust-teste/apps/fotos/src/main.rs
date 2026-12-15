@@ -27,6 +27,7 @@ use comum::*;
 mod colecoes;
 mod pessoas;
 mod albuns;
+mod tipos;
 
 const WM_SCAN: u32 = WM_APP + 3;
 const WM_THUMB: u32 = WM_APP + 4;
@@ -34,7 +35,7 @@ const WM_THUMB: u32 = WM_APP + 4;
 const WM_MUDOU: u32 = WM_APP + 8;
 const TIMER_RECARGA: usize = 91;
 const HEADH: f32 = 40.0;
-const NAMES: [&str; 9] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos", "Memórias", "Lugares", "Pessoas", "Álbuns"];
+const NAMES: [&str; 10] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos", "Memórias", "Lugares", "Pessoas", "Álbuns", "Tipos de Mídia"];
 const FILTERS: [&str; 8] = ["Original", "Vívido", "Dramático", "Quente", "Frio", "Mono", "Prata", "Noir"];
 
 #[derive(Clone)]
@@ -43,6 +44,8 @@ struct ItemF {
     time: u64,
     video: bool,
     shot: bool,
+    /// foto com o vídeo de Live Photo (o .mov do mesmo nome, escondido)
+    live: bool,
 }
 struct ThumbData {
     path: String,
@@ -129,6 +132,7 @@ struct App {
     col: colecoes::Colecoes,
     pes: pessoas::Pessoas,
     alb: albuns::Albuns,
+    tip: tipos::Tipos,
 }
 static A: Global<Option<App>> = Global::new(None);
 fn a() -> &'static mut App {
@@ -142,7 +146,7 @@ fn ext(p: &str) -> String {
     std::path::Path::new(p).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 fn is_img(x: &str) -> bool {
-    matches!(x, "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "heic" | "heif" | "tif" | "tiff" | "avif" | "jfif")
+    matches!(x, "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "heic" | "heif" | "tif" | "tiff" | "avif" | "jfif" | "dng" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" | "pef" | "srw")
 }
 fn is_vid(x: &str) -> bool {
     matches!(x, "mp4" | "mov" | "m4v" | "mkv" | "avi" | "wmv" | "webm")
@@ -358,7 +362,7 @@ fn scan_dir(dir: &std::path::Path, depth: i32, out: &mut Vec<ItemF>, shots_only:
             continue;
         }
         let time = hora_no_nome(&nome).unwrap_or_else(|| md.last_write_time());
-        out.push(ItemF { path: e.path().to_string_lossy().into_owned(), time, video: vid, shot });
+        out.push(ItemF { path: e.path().to_string_lossy().into_owned(), time, video: vid, shot, live: false });
     }
 }
 /// A biblioteca exportada do Fotos do iPhone traz o original e a versão editada (`IMG_1234_edited.jpeg`); como no
@@ -379,6 +383,12 @@ fn esconder_originais_editados(v: &mut Vec<ItemF>) {
         })
         .collect();
     let fotos: std::collections::HashSet<(String, String)> = v.iter().filter(|i| !i.video).map(|i| chave(&i.path)).collect();
+    let videos: std::collections::HashSet<(String, String)> = v.iter().filter(|i| i.video).map(|i| chave(&i.path)).collect();
+    for i in v.iter_mut().filter(|i| !i.video) {
+        let (pasta, stem) = chave(&i.path);
+        let base = stem.strip_suffix("_edited").unwrap_or(&stem).to_string();
+        i.live = videos.contains(&(pasta, base));
+    }
     v.retain(|i| {
         let k = chave(&i.path);
         if i.video {
@@ -575,6 +585,8 @@ fn layout() {
             y += pessoas::layout_cartoes(a.sb + m, wd, y);
         } else if a.view == albuns::V_ALBUNS {
             y += albuns::layout_cartoes(a.sb + m, wd, y);
+        } else if a.view == tipos::V_TIPOS {
+            y += tipos::layout_cartoes(a.sb + m, wd, y);
         }
     } else if gg && a.show_mode < 2 && !colecoes::ativo() {
         // como no Fotos do Mac: um cartão por ano (ou por mês) com a foto mais recente como capa
@@ -798,6 +810,10 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         if r.bottom < tb - 200.0 || r.top > sz.height + 200.0 {
             continue;
         }
+        if c.card == 6 {
+            tipos::desenhar(&c, r, dark, now);
+            continue;
+        }
         if c.card == 5 {
             albuns::desenhar(&c, r, dark, now);
             continue;
@@ -825,6 +841,10 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
     if colecoes::principal() {
         if a().view == colecoes::V_MEMORIAS && a().cells.is_empty() {
             let t = if a().scanning { tr("Lendo a biblioteca…") } else { tr("Nenhuma Memória") };
+            text(&t, tf("title"), rf(x0, tb, sz.width, sz.height), gray);
+        }
+        if a().view == tipos::V_TIPOS && a().cells.is_empty() {
+            let t = if a().scanning { tr("Lendo a biblioteca…") } else { tr("Nenhuma Foto") };
             text(&t, tf("title"), rf(x0, tb, sz.width, sz.height), gray);
         }
         if a().view == albuns::V_ALBUNS && a().cells.is_empty() {
@@ -983,10 +1003,10 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         icon_sidebar(pt(190.0, cy), text_c);
         a().gh.push((2, 0, tbtn));
         bar_button(tbtn);
-        let icons = ["\u{E8B9}", "\u{E81C}", "\u{E716}", "\u{E707}", "\u{E8F1}", "\u{EB51}", "\u{E823}", "\u{E714}", "\u{E722}"];
-        let order = [0, 5, 7, 6, 8, 1, 2, 4, 3];
-        let ys = [68.0, 100.0, 132.0, 164.0, 196.0, 260.0, 292.0, 324.0, 356.0];
-        text(&tr("Fixados"), tf("sec"), rf(16.0, 226.0, sb, 242.0), gray);
+        let icons = ["\u{E8B9}", "\u{E81C}", "\u{E716}", "\u{E707}", "\u{E8F1}", "\u{E8FD}", "\u{EB51}", "\u{E823}", "\u{E714}", "\u{E722}"];
+        let order = [0, 5, 7, 6, 8, 9, 1, 2, 4, 3];
+        let ys = [68.0, 100.0, 132.0, 164.0, 196.0, 228.0, 292.0, 324.0, 356.0, 388.0];
+        text(&tr("Fixados"), tf("sec"), rf(16.0, 258.0, sb, 274.0), gray);
         // Meus Álbuns: os álbuns da pessoa, com o + para criar um
         let ya = albuns::Y_ALBUNS;
         text(&tr("Meus Álbuns"), tf("sec"), rf(16.0, ya - 34.0, sb, ya - 18.0), gray);
@@ -1008,7 +1028,7 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
             text(nome, tf(if on { "sideb" } else { "side" }), rf(55.0, r.top, r.right - 6.0, r.bottom), text_c);
             a().gh.push((23, k as i32, r));
         }
-        for k in 0..9 {
+        for k in 0..10 {
             let v = order[k];
             let r = rf(10.0, ys[k] - 16.0, sb - 10.0, ys[k] + 16.0);
             let on = v == a().view && !(v == albuns::V_ALBUNS && aberto.is_some());
@@ -1440,7 +1460,7 @@ fn edit_save() {
     }
     use std::os::windows::fs::MetadataExt;
     let t = std::fs::metadata(&out).map(|m| m.last_write_time()).unwrap_or(ft_now());
-    a().all.push(ItemF { path: out, time: t, video: false, shot: false });
+    a().all.push(ItemF { path: out, time: t, video: false, shot: false, live: false });
     filter();
     edit_close();
 }
@@ -1828,6 +1848,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 a().scanning = false;
                 colecoes::iniciar_gps();
                 pessoas::iniciar();
+                tipos::iniciar();
                 filter();
                 if manter {
                     a().sel = a().shown.iter().position(|&i| a().all[i].path == sel).map_or(-1, |k| k as i32);
@@ -1855,6 +1876,10 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     t.px = Some(img);
                     invalidate();
                 }
+            }
+            tipos::WM_TIPOS => {
+                tipos::chegou(*Box::from_raw(l.0 as *mut HashMap<String, u8>));
+                invalidate();
             }
             pessoas::WM_ROSTOS => {
                 pessoas::aviso(*Box::from_raw(l.0 as *mut pessoas::Aviso));
@@ -1921,6 +1946,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if let Some(card) = a().cells.iter().find(|c| c.card > 0 && in_rect(&c.r, x, y + a().scroll)).copied() {
                     if m == WM_LBUTTONDOWN && card.card == 3 {
                         colecoes::abrir_memoria(card.idx);
+                        a().drill_t = GetTickCount64();
+                    } else if m == WM_LBUTTONDOWN && card.card == 6 {
+                        tipos::abrir(card.idx);
                         a().drill_t = GetTickCount64();
                     } else if m == WM_LBUTTONDOWN && card.card == 5 {
                         if let Some(n) = albuns::nomes().get(card.idx) {

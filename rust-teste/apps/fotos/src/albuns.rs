@@ -6,7 +6,7 @@ use super::*;
 
 pub const V_ALBUNS: i32 = 8;
 /// onde começa a lista de álbuns na barra lateral, e a altura de cada linha
-pub const Y_ALBUNS: f32 = 420.0;
+pub const Y_ALBUNS: f32 = 452.0;
 pub const LINHA: f32 = 32.0;
 
 #[derive(Default)]
@@ -131,6 +131,10 @@ pub fn layout_cartoes(x0: f32, wd: f32, y0: f32) -> f32 {
 pub fn desenhar(c: &Cell, r: RectF, dark: bool, now: u64) {
     let Some((nome, _)) = al().lista.get(c.idx) else { return };
     let nome = nome.clone();
+    cartao(&nome, c, r, dark, now);
+}
+/// Cartão quadrado com capa, nome e quantidade (Álbuns e Tipos de Mídia)
+pub fn cartao(nome: &str, c: &Cell, r: RectF, dark: bool, now: u64) {
     let d = r.right - r.left;
     let q = rf(r.left, r.top, r.right, r.top + d);
     let bmp = (c.capa != usize::MAX).then(|| a().all[c.capa].path.clone()).and_then(|p| thumb_bmp(&format!("{BIG}{p}"), now).or_else(|| a().thumbs.get(&p).and_then(|t| t.bmp.clone())));
@@ -156,14 +160,14 @@ pub fn desenhar(c: &Cell, r: RectF, dark: bool, now: u64) {
     }
     let text_c = if dark { rgb(245, 245, 247, 1.0) } else { rgb(29, 29, 31, 1.0) };
     let gray = if dark { rgb(152, 152, 157, 1.0) } else { rgb(134, 134, 139, 1.0) };
-    text(&nome, tf("aname"), rf(r.left, r.top + d + 6.0, r.right, r.top + d + 24.0), text_c);
+    text(nome, tf("aname"), rf(r.left, r.top + d + 6.0, r.right, r.top + d + 24.0), text_c);
     text(&c.count.to_string(), tf("small"), rf(r.left, r.top + d + 23.0, r.right, r.top + d + 40.0), gray);
 }
 
 /// Abre o álbum na grade
 pub fn abrir(nome: &str) {
     a().view = V_ALBUNS;
-    a().col.sub = Some(colecoes::Sub { titulo: nome.to_string(), itens: itens(nome), geo: None, pos: None, pessoa: None, album: Some(nome.to_string()) });
+    a().col.sub = Some(colecoes::Sub { titulo: nome.to_string(), itens: itens(nome), geo: None, pos: None, pessoa: None, album: Some(nome.to_string()), tipo: None });
     a().sel = -1;
     filter();
     a().scroll = scroll_start();
