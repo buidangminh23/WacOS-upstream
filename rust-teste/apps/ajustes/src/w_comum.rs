@@ -135,6 +135,56 @@ pub fn admin_ps(script: &str) {
         crate::rebuild();
     });
 }
+pub fn run_elevated_powershell(script: &str) -> Option<u32> {
+    if crate::modo_foto() {
+        return None;
+    }
+    unsafe { run_elevated(script) }
+}
+
+unsafe fn run_elevated(script: &str) -> Option<u32> {
+    use std::path::PathBuf;
+    use comum::windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use comum::windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut system_directory = [0u16; 32768];
+    let length = GetSystemDirectoryW(Some(&mut system_directory)) as usize;
+    if length == 0 || length >= system_directory.len() {
+        return None;
+    }
+    let executable = PathBuf::from(String::from_utf16_lossy(&system_directory[..length]))
+        .join("WindowsPowerShell/v1.0/powershell.exe");
+    let exe = wz(&executable.to_string_lossy());
+    let args = wz(&ps_encoded(script));
+    let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let mut launch = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+        lpVerb: w!("runas"),
+        lpFile: pc(&exe),
+        lpParameters: pc(&args),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    let status = match ShellExecuteExW(&mut launch) {
+        Ok(()) if !launch.hProcess.is_invalid() => {
+            let mut code = 0;
+            let result = if WaitForSingleObject(launch.hProcess, INFINITE) == WAIT_OBJECT_0 {
+                GetExitCodeProcess(launch.hProcess, &mut code).ok().map(|_| code)
+            } else {
+                None
+            };
+            let _ = CloseHandle(launch.hProcess);
+            result
+        }
+        Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Some(ERROR_CANCELLED.0),
+        _ => None,
+    };
+    if initialized.is_ok() {
+        CoUninitialize();
+    }
+    status
+}
+
 /// roda o PowerShell escondido, sem administrador, e devolve a saída (UTF-8). Só de threads de trabalho.
 pub fn ps_saida(script: &str, timeout_ms: u32) -> Option<String> {
     let pre = "[Console]::OutputEncoding=[Text.Encoding]::UTF8;$ErrorActionPreference='SilentlyContinue';";
@@ -180,7 +230,20 @@ impl Escondido for std::process::Command {
 
 // ---- o que só o Windows deixa mudar
 /// linha com a explicação e o botão "Abrir no Windows…" que leva à página certa do Configurações
+pub fn settings_only() -> bool {
+    crate::setting("settings_in_wacos", "1") == "1"
+}
+
+pub fn managed_settings_row(label: &str, detail: &str) -> Row {
+    let mut row = value_s(label, "Interface do Windows");
+    row.detail = detail.to_string();
+    row
+}
+
 pub fn so_windows(label: &str, uri: &str, detail: &str) -> Row {
+    if settings_only() && crate::w_mapa::windows_settings_uri(uri) {
+        return managed_settings_row(label, detail);
+    }
     let u = uri.to_string();
     button(label, "Abrir no Windows…", move || crate::open_uri(&u), detail)
 }

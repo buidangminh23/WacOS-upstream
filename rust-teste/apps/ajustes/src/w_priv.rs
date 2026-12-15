@@ -14,6 +14,9 @@ use crate::paginas::*;
 use crate::w_comum as wc;
 use crate::{push, rebuild};
 
+mod security;
+pub use security::{encryption_page, firewall_page, security_page};
+
 const CS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore";
 
 /// (chave do ConsentStore, nome no Mac, ícone, cor, ms-settings)
@@ -223,9 +226,10 @@ pub fn pagina() -> Page {
         wc::so_windows("Ativação por Voz", "ms-settings:privacy-voiceactivation", ""),
     ], "Do Windows", ""));
     p.groups.push(g(vec![
-        uri("Segurança do Windows", "windowsdefender:", 0xE83D, C_BLUE),
+        link("Segurança do Windows", || push_page("Segurança do Windows", security_page), 0xE83D, C_BLUE),
+        link("Firewall", || push_page("Firewall", firewall_page), 0xE83D, C_RED),
         wc::so_windows("Encontrar Meu Dispositivo", "ms-settings:findmydevice", ""),
-        wc::so_windows("Criptografia do Dispositivo", "ms-settings:deviceencryption", "BitLocker"),
+        link("Criptografia do Dispositivo", || push_page("Criptografia do Dispositivo", encryption_page), 0xEDA2, C_GRAY),
         wc::so_windows("Para Desenvolvedores", "ms-settings:developers", "Modo de desenvolvedor, sudo e o Terminal"),
     ], "Segurança", ""));
     let _ = Rc::new(push);

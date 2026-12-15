@@ -1,16 +1,9 @@
 use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use comum::windows::core::*;
-use comum::windows::Win32::Foundation::*;
-use comum::windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-use comum::windows::Win32::System::SystemInformation::GetSystemDirectoryW;
-use comum::windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
-use comum::windows::Win32::UI::Shell::*;
-use comum::windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, SW_HIDE};
+use comum::windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK};
 use comum::*;
 
 use crate::modelo::*;
@@ -266,7 +259,7 @@ try {{
 }}"
     );
     std::thread::spawn(move || {
-        let result = unsafe { run_elevated(&script) };
+        let result = wc::run_elevated_powershell(&script);
         APPLYING.store(false, Ordering::Release);
         crate::na_interface(Box::new(move || {
             match result {
@@ -280,46 +273,6 @@ try {{
             crate::rebuild();
         }));
     });
-}
-
-unsafe fn run_elevated(script: &str) -> Option<u32> {
-    let mut system_directory = [0u16; 32768];
-    let length = GetSystemDirectoryW(Some(&mut system_directory)) as usize;
-    if length == 0 || length >= system_directory.len() {
-        return None;
-    }
-    let executable = PathBuf::from(String::from_utf16_lossy(&system_directory[..length]))
-        .join("WindowsPowerShell/v1.0/powershell.exe");
-    let exe = wz(&executable.to_string_lossy());
-    let args = wz(&wc::ps_encoded(script));
-    let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-    let mut launch = SHELLEXECUTEINFOW {
-        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-        lpVerb: w!("runas"),
-        lpFile: pc(&exe),
-        lpParameters: pc(&args),
-        nShow: SW_HIDE.0,
-        ..Default::default()
-    };
-    let status = match ShellExecuteExW(&mut launch) {
-        Ok(()) if !launch.hProcess.is_invalid() => {
-            let mut code = 0;
-            let result = if WaitForSingleObject(launch.hProcess, INFINITE) == WAIT_OBJECT_0 {
-                GetExitCodeProcess(launch.hProcess, &mut code).ok().map(|_| code)
-            } else {
-                None
-            };
-            let _ = CloseHandle(launch.hProcess);
-            result
-        }
-        Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => Some(ERROR_CANCELLED.0),
-        _ => None,
-    };
-    if initialized.is_ok() {
-        CoUninitialize();
-    }
-    status
 }
 
 #[cfg(test)]

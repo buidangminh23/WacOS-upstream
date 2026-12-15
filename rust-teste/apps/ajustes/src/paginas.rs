@@ -94,6 +94,16 @@ pub fn link_v(label: &str, click: impl Fn() + 'static, icon: u16, color: u32, v:
     Row { value: Some(Rc::new(v)), ..link(label, click, icon, color) }
 }
 pub fn uri(label: &str, u: &str, icon: u16, color: u32) -> Row {
+    if crate::w_mapa::is_native_settings_uri(u) {
+        let route = u.to_string();
+        return link(label, move || { crate::w_mapa::abrir(&route); }, icon, color);
+    }
+    if crate::w_comum::settings_only() && crate::w_mapa::windows_settings_uri(u) {
+        let mut row = crate::w_comum::managed_settings_row(label, "");
+        row.icon = icon;
+        row.icon_color = color;
+        return row;
+    }
     let u = u.to_string();
     link(label, move || open_uri(&u), icon, color)
 }
@@ -543,7 +553,7 @@ pub fn rede() -> Page {
         ifs.rows.push(note("Nenhum adaptador de rede encontrado."));
     }
     p.groups.push(ifs);
-    p.groups.push(g(vec![uri("Firewall", "windowsdefender://network", 0xE83D, C_RED), uri("VPN", "ms-settings:network-vpn", 0xE705, C_BLUE)], "Outros Serviços", ""));
+    p.groups.push(g(vec![link("Firewall", || push_page("Firewall", crate::w_priv::firewall_page), 0xE83D, C_RED), uri("VPN", "ms-settings:network-vpn", 0xE705, C_BLUE)], "Outros Serviços", ""));
     p.groups.push(crate::w_rede::grupo_rede());
     p
 }
@@ -1089,6 +1099,12 @@ fn general_page(personal: bool) -> Page {
     p.groups.push(g0(vec![link("Idioma e Região", || push_page("Idioma e Região", crate::w_hora::idioma_regiao), 0xE774, C_BLUE), link("Data e Hora", || push_page("Data e Hora", crate::w_hora::data_hora), 0xE787, C_BLUE)]));
     p.groups.push(g0(vec![mais[2].clone(), mais[3].clone(), uri("Histórico de Arquivos", "control.exe /name Microsoft.FileHistory", 0xE81C, C_GREEN), uri("Transferir ou Redefinir", "ms-settings:recovery", 0xE777, C_GRAY)]));
     p.groups.extend(extra);
+    p.groups.push(g0(vec![link(
+        "Configurações do Windows",
+        crate::windows_catalog::open,
+        0xE713,
+        C_GRAY,
+    )]));
     // Apps Padrão (GitHub #14): quais apps do WacOS ficam no lugar dos do Windows; desligado, o Windows abre o dele
     p.groups.push(g(vec![
         toggle("Abrir pastas no Finder", || setting("finder_padrao", "1") == "1", |on| {

@@ -34,7 +34,17 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
     let proxy = Pagina("Proxies", crate::w_rede::proxies);
     vec![
         // ids próprios (--pagina=)
+        ("configuracoeswindows", "geral", Pagina("Configurações do Windows", crate::windows_catalog::page)),
         ("apps", "geral", apps),
+        ("defaultapps", "geral", Pagina("Aplicativos Padrão", crate::w_apps::default_apps)),
+        ("recursosopcionais", "geral", Pagina("Recursos Opcionais", crate::w_apps::optional_features)),
+        ("segurancawindows", "privacidade", Pagina("Segurança do Windows", crate::w_priv::security_page)),
+        ("firewall", "privacidade", Pagina("Firewall", crate::w_priv::firewall_page)),
+        ("criptografia", "privacidade", Pagina("Criptografia do Dispositivo", crate::w_priv::encryption_page)),
+        ("idiomaspreferidos", "geral", Pagina("Idiomas preferidos", crate::w_hora::preferred_languages)),
+        ("idiomaexibicao", "geral", Pagina("Idioma de exibição do Windows", crate::w_hora::display_language)),
+        ("formatosregiao", "geral", Pagina("Mais formatos", crate::w_hora::regional_formats)),
+        ("vpn", "rede", Pagina("VPN", crate::w_rede::vpn)),
         ("aplicativos", "geral", apps),
         ("instalados", "geral", Instalados),
         ("windowsupdate", "geral", wu),
@@ -83,7 +93,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:troubleshoot", "geral", Nada),
         ("ms-settings:recovery", "geral", Nada),
         ("ms-settings:activation", "geral", Pagina("Sobre", sobre)),
-        ("ms-settings:optionalfeatures", "geral", apps),
+        ("ms-settings:optionalfeatures", "geral", Pagina("Recursos Opcionais", crate::w_apps::optional_features)),
         // Bluetooth e dispositivos
         ("ms-settings:bluetooth", "bluetooth", Nada),
         ("ms-settings:connecteddevices", "bluetooth", Nada),
@@ -100,10 +110,12 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:devicestyping", "teclado", Nada),
         // Rede e internet
         ("ms-settings:network", "rede", Nada),
+        ("ms-settings:network-ethernet", "rede", Nada),
         ("ms-settings:network-wifi", "wifi", Nada),
         ("ms-settings:network-wifisettings", "wifi", Pagina("Redes Conhecidas", crate::w_rede::redes_conhecidas)),
         ("ms-settings:availablenetworks", "wifi", Nada),
         ("ms-settings:network-proxy", "rede", proxy),
+        ("ms-settings:network-vpn", "rede", Pagina("VPN", crate::w_rede::vpn)),
         ("ms-settings:datausage", "rede", Pagina("Uso de Dados", crate::network_usage::page)),
         // Personalização
         ("ms-settings:personalization", "fundo", Nada),
@@ -121,7 +133,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         // Aplicativos
         ("ms-settings:appsfeatures", "geral", Instalados),
         ("ms-settings:installed-apps", "geral", Instalados),
-        ("ms-settings:defaultapps", "geral", apps),
+        ("ms-settings:defaultapps", "geral", Pagina("Aplicativos Padrão", crate::w_apps::default_apps)),
         ("ms-settings:appsforwebsites", "geral", apps),
         ("ms-settings:maps", "geral", apps),
         ("ms-settings:videoplayback", "geral", apps),
@@ -139,12 +151,13 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         // Hora e idioma
         ("ms-settings:dateandtime", "geral", hora),
         ("ms-settings:regionlanguage", "geral", idioma),
-        ("ms-settings:regionformatting", "geral", idioma),
+        ("ms-settings:regionformatting", "geral", Pagina("Mais formatos", crate::w_hora::regional_formats)),
         ("ms-settings:region", "geral", idioma),
-        ("ms-settings:keyboard", "teclado", Nada),
+        ("ms-settings:keyboard", "teclado", Pagina("Idiomas preferidos", crate::w_hora::preferred_languages)),
         ("ms-settings:speech", "inteligencia", Nada),
         // Jogos
         ("ms-settings:gaming", "jogos", Nada),
+        ("ms-settings:gaming-gamemode", "jogos", Nada),
         ("ms-settings:quietmomentsgame", "jogos", Nada),
         // Acessibilidade
         ("ms-settings:easeofaccess", "acessibilidade", Nada),
@@ -173,8 +186,8 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:privacy-motion", "privacidade", Privacidade("activity")),
         ("ms-settings:findmydevice", "privacidade", Nada),
         ("ms-settings:developers", "privacidade", Nada),
-        ("ms-settings:deviceencryption", "privacidade", Nada),
-        ("ms-settings:windowsdefender", "privacidade", Nada),
+        ("ms-settings:deviceencryption", "privacidade", Pagina("Criptografia do Dispositivo", crate::w_priv::encryption_page)),
+        ("ms-settings:windowsdefender", "privacidade", Pagina("Segurança do Windows", crate::w_priv::security_page)),
         // Pesquisa
         ("ms-settings:search", "spotlight", Nada),
         ("ms-settings:cortana", "spotlight", Nada),
@@ -187,8 +200,10 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
 }
 /// (painel, subpágina) de um link ou id; None = não é nosso
 pub fn resolve(id: &str) -> Option<(&'static str, Sub)> {
-    let id = id.trim().to_lowercase();
-    let id = id.split(['?', '#']).next().unwrap_or("").to_string();
+    let id = normalized_route(id);
+    if let Some((title, page)) = crate::acessibilidade::native_page(&id) {
+        return Some(("acessibilidade", Pagina(title, page)));
+    }
     let t = tabela();
     let melhor = t.iter().filter(|(p, _, _)| if p.starts_with("ms-settings:") { id.starts_with(p) } else { id == *p }).max_by_key(|(p, _, _)| p.len());
     match melhor {
@@ -204,6 +219,7 @@ pub fn lado(id: &str) -> Option<&'static str> {
 /// abre a subpágina, depois de o painel já estar escolhido
 pub fn abre_sub(id: &str) -> bool {
     let Some((_, sub)) = resolve(id) else { return false };
+    crate::acessibilidade::reset_native_draft(&normalized_route(id));
     match sub {
         Nada => return false,
         Pagina(t, f) => push_page(t, f),
@@ -226,4 +242,69 @@ pub fn abrir(id: &str) -> bool {
     crate::select_side_id(lado);
     abre_sub(id);
     true
+}
+
+fn normalized_route(id: &str) -> String {
+    id.trim().split(['?', '#']).next().unwrap_or("").to_lowercase()
+}
+
+pub fn windows_settings_uri(uri: &str) -> bool {
+    uri.trim_start()
+        .split_once(':')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("ms-settings"))
+}
+
+pub fn is_native_settings_uri(uri: &str) -> bool {
+    let route = normalized_route(uri);
+    if crate::acessibilidade::native_page(&route).is_some() {
+        return true;
+    }
+    matches!(
+        route.as_str(),
+        "ms-settings:" | "ms-settings:about"
+            | "ms-settings:display" | "ms-settings:display-advanced" | "ms-settings:project"
+            | "ms-settings:display-advancedgraphics" | "ms-settings:screenrotation"
+            | "ms-settings:sound" | "ms-settings:apps-volume"
+            | "ms-settings:notifications" | "ms-settings:focus"
+            | "ms-settings:powersleep" | "ms-settings:batterysaver"
+            | "ms-settings:storage" | "ms-settings:disksandvolumes"
+            | "ms-settings:multitasking"
+            | "ms-settings:bluetooth" | "ms-settings:mousetouchpad"
+            | "ms-settings:devices-touchpad" | "ms-settings:printers"
+            | "ms-settings:typing" | "ms-settings:network" | "ms-settings:network-status"
+            | "ms-settings:network-wifi" | "ms-settings:network-wifisettings"
+            | "ms-settings:network-ethernet" | "ms-settings:network-proxy" | "ms-settings:network-vpn" | "ms-settings:datausage"
+            | "ms-settings:personalization-background" | "ms-settings:personalization-colors"
+            | "ms-settings:colors" | "ms-settings:themes"
+            | "ms-settings:appsfeatures" | "ms-settings:installed-apps"
+            | "ms-settings:startupapps" | "ms-settings:defaultapps" | "ms-settings:optionalfeatures"
+            | "ms-settings:yourinfo" | "ms-settings:otherusers"
+            | "ms-settings:dateandtime" | "ms-settings:regionlanguage" | "ms-settings:region"
+            | "ms-settings:regionformatting" | "ms-settings:keyboard"
+            | "ms-settings:gaming-gamemode"
+            | "ms-settings:accessibility" | "ms-settings:easeofaccess"
+            | "ms-settings:privacy" | "ms-settings:privacy-location"
+            | "ms-settings:privacy-webcam" | "ms-settings:privacy-microphone"
+            | "ms-settings:privacy-notifications" | "ms-settings:deviceencryption" | "ms-settings:windowsdefender"
+            | "ms-settings:windowsupdate" | "ms-settings:windowsupdate-history"
+    )
+}
+
+#[cfg(test)]
+mod native_routing_tests {
+    use super::*;
+
+    #[test]
+    fn only_supported_settings_uris_use_internal_routes() {
+        assert!(windows_settings_uri(" MS-SETTINGS:display"));
+        assert!(is_native_settings_uri(" MS-SETTINGS:display?monitor=1 "));
+        assert!(is_native_settings_uri("ms-settings:network-wifisettings"));
+        assert!(is_native_settings_uri("ms-settings:easeofaccess-audio"));
+        assert!(is_native_settings_uri("ms-settings:optionalfeatures"));
+        assert!(is_native_settings_uri("ms-settings:windowsdefender"));
+        assert!(!windows_settings_uri("https://example.org/ms-settings:display"));
+        assert!(!is_native_settings_uri("ms-settings:display-something-else"));
+        assert!(!is_native_settings_uri("ms-settings:windowsupdate-restartoptions"));
+        assert!(!is_native_settings_uri("ms-settings:signinoptions-launchpinenrollment"));
+    }
 }

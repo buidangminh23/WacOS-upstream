@@ -18,6 +18,12 @@ use crate::paginas::*;
 use crate::rebuild;
 use crate::w_comum as wc;
 
+mod language;
+
+pub fn preferred_languages() -> Page { language::preferred_languages() }
+pub fn display_language() -> Page { language::display_language() }
+pub fn regional_formats() -> Page { language::regional_formats() }
+
 // ---- fuso horário
 const TZ: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones";
 fn mui(root: HKEY, key: &str, name: &str) -> Option<String> {
@@ -218,8 +224,8 @@ pub fn idioma_regiao() -> Page {
     let mut p = Page::default();
     let tela = idioma_tela();
     p.groups.push(g(vec![
-        { let mut r = value_s("Idioma de exibição do Windows", &tela); r.literal_value = true; r },
-        wc::so_windows("Idiomas preferidos", "ms-settings:regionlanguage", "Adicionar idiomas e trocar o idioma de exibição do Windows (pode pedir para sair da sessão)"),
+        link_v("Idioma de exibição do Windows", || push_page("Idioma de exibição do Windows", display_language), 0xE774, C_BLUE, move || tela.clone()),
+        link("Idiomas preferidos", || push_page("Idiomas preferidos", preferred_languages), 0xE8A1, C_BLUE),
     ], "Idioma do Windows", "O idioma do WacOS fica em Geral."));
     let regs = regioes();
     let (r1, r2) = (regs.clone(), regs.clone());
@@ -276,7 +282,7 @@ pub fn idioma_regiao() -> Page {
             set_loc(LOCALE_IMEASURE, if i == 1 { "1" } else { "0" });
             rebuild();
         }),
-        wc::so_windows("Mais formatos", "ms-settings:regionformatting", "Número, moeda e o formato regional inteiro"),
+        link("Mais formatos", || push_page("Mais formatos", regional_formats), 0xE774, C_BLUE),
     ], "Região", ""));
     p
 }
@@ -324,7 +330,8 @@ pub fn grupo_teclado() -> Vec<Group> {
         r.literal_value = true;
         gr.rows.push(r);
     }
-    gr.rows.push(wc::so_windows("Adicionar ou remover", "ms-settings:regionlanguage", "Os teclados ficam dentro de cada idioma"));
+    gr.rows.push(language::default_input_row());
+    gr.rows.push(link("Adicionar ou remover", || push_page("Idiomas preferidos", preferred_languages), 0xE765, C_BLUE));
     gs.push(gr);
     const TT: &str = "Software\\Microsoft\\TabletTip\\1.7";
     const IS: &str = "Software\\Microsoft\\Input\\Settings";

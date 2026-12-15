@@ -1668,8 +1668,10 @@ pub fn experimental() -> Page {
     p.groups.push(g(linhas, "Janelas", ""));
     // o Configurações do Windows trazido para cá (w_*.rs): os links ms-settings: e a janela dele viram este Ajustes
     let mut no_lugar = flag1("Abrir este Ajustes no lugar das Configurações do Windows", "ajustes_no_lugar_windows", "0");
-    no_lugar.detail = "Os links para as Configurações do Windows (de apps, do Spotlight, do menu da área de trabalho) abrem a página equivalente daqui. O que só o Windows muda continua abrindo nele pelo botão \"Abrir no Windows…\".".into();
-    p.groups.push(g(vec![no_lugar], "Configurações do Windows", ""));
+    no_lugar.detail = "Os links externos podem ser redirecionados para a página equivalente do WacOS.".into();
+    let mut settings_only = flag1("Manter os ajustes dentro do WacOS", "settings_in_wacos", "1");
+    settings_only.detail = "Os ajustes que exigem a interface do Windows aparecem sem abrir outro aplicativo.".into();
+    p.groups.push(g(vec![settings_only, no_lugar], "Configurações do Windows", ""));
     p.groups.push(crate::w_mac::janelas_windows_mac());
     let shell_win = toggle("Abrir no lugar da área de trabalho do Windows", crate::paginas::shell_do_windows, |on| {
         crate::paginas::set_shell_do_windows(on);

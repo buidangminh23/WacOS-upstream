@@ -28,6 +28,7 @@ mod w_energia;
 mod w_hora;
 mod w_mac;
 mod w_mapa;
+mod windows_catalog;
 mod w_notif;
 mod w_priv;
 mod w_rede;
@@ -500,7 +501,17 @@ pub fn open_uri(u: &str) {
     if modo_foto() {
         return;
     }
-    if u.starts_with("ms-settings:") {
+    if w_mapa::windows_settings_uri(u) {
+        if w_comum::settings_only() {
+            if !w_mapa::is_native_settings_uri(u) || !w_mapa::abrir(u) {
+                app2d::message_box(
+                    &tr("Este ajuste precisa da interface do Windows."),
+                    &tr("Configurações do Windows"),
+                    MB_OK | MB_ICONINFORMATION,
+                );
+            }
+            return;
+        }
         // o Shell deixa este Configurações do Windows aberto (com "ajustes_no_lugar_windows" ligado, ele trocaria
         // pelo nosso Ajustes): foi pedido daqui, de propósito
         if let Some(sh) = paginas2::shell_msg_window() {

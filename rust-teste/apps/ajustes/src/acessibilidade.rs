@@ -20,6 +20,9 @@ const FILTERS: &str = r"Software\Microsoft\ColorFiltering";
 const MAGNIFIER: &str = r"Software\Microsoft\ScreenMagnifier";
 const AUDIO: &str = r"Software\Microsoft\Multimedia\Audio\Accessibility";
 const CURSORS: &str = r"Control Panel\Cursors";
+const TEXT_SIZE_URI: &str = "ms-settings:easeofaccess-display";
+const POINTER_URI: &str = "ms-settings:easeofaccess-mousepointer";
+const MOUSE_KEYS_URI: &str = "ms-settings:easeofaccess-mouse";
 // Windows 11 cursor-size action. pvParam contains the base size in pixels.
 const SET_CURSOR_SIZE: SYSTEM_PARAMETERS_INFO_ACTION = SYSTEM_PARAMETERS_INFO_ACTION(0x2029);
 const UPDATE: SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS =
@@ -142,23 +145,42 @@ macro_rules! feature_toggle {
 }
 
 fn subpage(rows: Vec<Row>, fallback: &str) -> Page {
-    Page {
-        groups: vec![
-            g0(rows),
-            g0(vec![uri(
-                "Mais ajustes do Windows…",
-                fallback,
-                0xE713,
-                C_GRAY,
-            )]),
-        ],
+    let mut page = Page {
+        groups: vec![g0(rows)],
         refresh_when_idle: Some(Rc::new(|| false)),
         ..Default::default()
+    };
+    if !crate::w_comum::settings_only() {
+        page.groups.push(g0(vec![uri("Mais ajustes do Windows…", fallback, 0xE713, C_GRAY)]));
     }
+    page
 }
 
 fn sublink(title: &'static str, f: fn() -> Page, icon: u16, color: u32) -> Row {
     link(title, move || push_page(title, f), icon, color)
+}
+
+pub(crate) fn native_page(uri: &str) -> Option<(&'static str, fn() -> Page)> {
+    Some(match uri {
+        "ms-settings:easeofaccess-visualeffects" => ("Tela", display),
+        TEXT_SIZE_URI => ("Tamanho do Texto", text_size),
+        "ms-settings:easeofaccess-colorfilter" => ("Filtros de Cor", color_filters),
+        "ms-settings:easeofaccess-narrator" => ("Narrador", narrator),
+        "ms-settings:easeofaccess-magnifier" => ("Lupa", magnifier),
+        "ms-settings:easeofaccess-audio" => ("Áudio", audio),
+        "ms-settings:easeofaccess-closedcaptioning" => ("Legendas", captions),
+        "ms-settings:easeofaccess-keyboard" => ("Teclado", keyboard),
+        POINTER_URI | MOUSE_KEYS_URI => ("Ponteiro do Mouse", pointer),
+        _ => return None,
+    })
+}
+
+pub(crate) fn reset_native_draft(uri: &str) {
+    match uri {
+        TEXT_SIZE_URI => TEXT_DRAFT.set(None),
+        POINTER_URI | MOUSE_KEYS_URI => POINTER_DRAFT.set(None),
+        _ => {}
+    }
 }
 
 pub fn page() -> Page {
@@ -172,7 +194,7 @@ pub fn page() -> Page {
                     link(
                         "Tamanho do Texto",
                         || {
-                            TEXT_DRAFT.set(None);
+                            reset_native_draft(TEXT_SIZE_URI);
                             push_page("Tamanho do Texto", text_size);
                         },
                         0xE8D2,
@@ -198,7 +220,7 @@ pub fn page() -> Page {
                     link(
                         "Ponteiro do Mouse",
                         || {
-                            POINTER_DRAFT.set(None);
+                            reset_native_draft(POINTER_URI);
                             push_page("Ponteiro do Mouse", pointer);
                         },
                         0xE962,
@@ -229,6 +251,17 @@ fn high_contrast() -> bool {
 }
 
 fn display() -> Page {
+    let contrast = if crate::w_comum::settings_only() {
+        value("Alto contraste", || active_label(high_contrast()))
+    } else {
+        link_v(
+            "Alto contraste",
+            || open_uri("ms-settings:easeofaccess-highcontrast"),
+            0xE793,
+            C_GRAY,
+            || active_label(high_contrast()),
+        )
+    };
     subpage(
         vec![
             reg_toggle(
@@ -247,13 +280,7 @@ fn display() -> Page {
                 true,
                 "Accessibility",
             ),
-            link_v(
-                "Alto contraste",
-                || open_uri("ms-settings:easeofaccess-highcontrast"),
-                0xE793,
-                C_GRAY,
-                || active_label(high_contrast()),
-            ),
+            contrast,
             toggle(
                 "Reduzir movimento",
                 // só o WacOS, como antes: a animação global do Windows (SPI_SETCLIENTAREAANIMATION) fica com o Windows
@@ -308,7 +335,7 @@ fn text_size() -> Page {
                 "",
             ),
         ],
-        "ms-settings:easeofaccess-display",
+        TEXT_SIZE_URI,
     );
     page.groups.insert(
         0,
@@ -388,7 +415,19 @@ fn launch(exe: &str, fallback: &str) {
         return;
     }
     if !system_exe(exe).is_some_and(|path| shell_open(&path, None)) {
-        open_uri(fallback);
+        open_accessibility_fallback(fallback);
+    }
+}
+
+fn open_accessibility_fallback(uri: &str) {
+    if crate::w_comum::settings_only() {
+        app2d::message_box(
+            &tr("Este ajuste precisa da interface do Windows."),
+            &tr("Configurações do Windows"),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    } else {
+        open_uri(uri);
     }
 }
 
@@ -510,7 +549,7 @@ fn stop_narrator() {
             false,
             pid,
         ) else {
-            open_uri("ms-settings:easeofaccess-narrator");
+            open_accessibility_fallback("ms-settings:easeofaccess-narrator");
             return;
         };
         let mut path = [0u16; 260];
@@ -526,7 +565,7 @@ fn stop_narrator() {
             && TerminateProcess(process, 0).is_ok();
         let _ = CloseHandle(process);
         if !stopped {
-            open_uri("ms-settings:easeofaccess-narrator");
+            open_accessibility_fallback("ms-settings:easeofaccess-narrator");
         }
     }
 }
@@ -534,15 +573,15 @@ fn stop_narrator() {
 fn narrator() -> Page {
     const URI: &str = "ms-settings:easeofaccess-narrator";
     let mut page = assistive_page("Narrador", "Narrator.exe", URI, stop_narrator);
-    page.groups[0].rows.extend([
-        value("Iniciar após entrar", || active_label(narrator_startup())),
-        uri(
+    page.groups[0].rows.push(value("Iniciar após entrar", || active_label(narrator_startup())));
+    if !crate::w_comum::settings_only() {
+        page.groups[0].rows.push(uri(
             "Inicialização do Narrador",
             "ms-settings:easeofaccess-narrator-isautostartenabled",
             0xE713,
             C_GRAY,
-        ),
-    ]);
+        ));
+    }
     page
 }
 
@@ -639,18 +678,16 @@ fn audio() -> Page {
 
 fn captions() -> Page {
     const URI: &str = "ms-settings:easeofaccess-closedcaptioning";
-    subpage(
-        vec![
-            button(
-                "Legendas ao vivo",
-                "Iniciar",
-                || launch("LiveCaptions.exe", URI),
-                "",
-            ),
-            uri("Estilo das legendas", URI, 0xE713, C_GRAY),
-        ],
-        URI,
-    )
+    let mut rows = vec![button(
+        "Legendas ao vivo",
+        "Iniciar",
+        || launch("LiveCaptions.exe", URI),
+        "",
+    )];
+    if !crate::w_comum::settings_only() {
+        rows.push(uri("Estilo das legendas", URI, 0xE713, C_GRAY));
+    }
+    subpage(rows, URI)
 }
 
 fn keyboard() -> Page {
@@ -885,7 +922,6 @@ fn pointer_size() -> u32 {
 }
 
 fn pointer() -> Page {
-    const URI: &str = "ms-settings:easeofaccess-mousepointer";
     subpage(
         vec![
             slider(
@@ -937,22 +973,41 @@ fn pointer() -> Page {
                 MKF_MOUSEKEYSON
             ),
         ],
-        URI,
+        POINTER_URI,
     )
 }
 
 fn voice() -> Page {
     const URI: &str = "ms-settings:easeofaccess-speechrecognition";
-    subpage(
-        vec![
-            button(
-                "Acesso por voz",
-                "Iniciar",
-                || launch("voiceaccess.exe", URI),
-                "",
-            ),
-            uri("Ajustes de fala", URI, 0xE720, C_GRAY),
-        ],
-        URI,
-    )
+    let mut rows = vec![button(
+        "Acesso por voz",
+        "Iniciar",
+        || launch("voiceaccess.exe", URI),
+        "",
+    )];
+    if !crate::w_comum::settings_only() {
+        rows.push(uri("Ajustes de fala", URI, 0xE720, C_GRAY));
+    }
+    subpage(rows, URI)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_links_reset_only_their_own_draft_when_opened() {
+        TEXT_DRAFT.set(Some(175));
+        POINTER_DRAFT.set(Some(4));
+        assert_eq!(native_page(TEXT_SIZE_URI).map(|(title, _)| title), Some("Tamanho do Texto"));
+        assert_eq!(native_page(MOUSE_KEYS_URI).map(|(title, _)| title), Some("Ponteiro do Mouse"));
+        assert!(native_page("ms-settings:easeofaccess-highcontrast").is_none());
+        assert!(native_page("ms-settings:easeofaccess-narrator-isautostartenabled").is_none());
+        assert_eq!(TEXT_DRAFT.get(), Some(175));
+        reset_native_draft(TEXT_SIZE_URI);
+        assert_eq!(TEXT_DRAFT.get(), None);
+        assert_eq!(POINTER_DRAFT.get(), Some(4));
+        reset_native_draft(MOUSE_KEYS_URI);
+        assert_eq!(POINTER_DRAFT.get(), None);
+    }
 }

@@ -21,6 +21,9 @@ use crate::w_comum as wc;
 use crate::{open_uri, rebuild};
 
 mod ip;
+mod vpn;
+
+pub fn vpn() -> Page { vpn::page() }
 
 #[derive(Clone, Default)]
 pub struct Detalhe {
@@ -199,6 +202,7 @@ pub fn grupo_rede() -> Group {
         link_v("Proxies", || crate::paginas::push_page("Proxies", proxies), 0xE774, C_GRAY, || ligado(proxy_on())),
         wc::so_windows("Modo Avião", "ms-settings:network-airplanemode", ""),
         wc::so_windows("Compartilhamento de Internet", "ms-settings:network-mobilehotspot", "Hotspot móvel"),
+        link("VPN", || push_page("VPN", vpn), 0xE72E, C_BLUE),
         link("Uso de Dados", || push_page("Uso de Dados", crate::network_usage::page), 0, 0),
         wc::so_windows("Discagem e Celular", "ms-settings:network-cellular", ""),
         wc::so_windows("Configurações de Rede Avançadas", "ms-settings:network-advancedsettings", "Adaptadores, compartilhamento e redefinição de rede (pedem administrador)"),

@@ -1,6 +1,6 @@
 //! Geral > Aplicativos: o que era Apps no Configurações do Windows. A lista dos programas instalados vem das chaves
 //! Uninstall (HKLM, HKLM 32 bits e HKCU), lida numa thread; desinstalar pergunta antes ("Não" é o padrão) e roda o
-//! desinstalador do próprio programa. Apps padrão, recursos opcionais e afins só o Windows muda.
+//! desinstalador do próprio programa.
 #![allow(dead_code)]
 
 use std::sync::Mutex;
@@ -12,6 +12,13 @@ use crate::modelo::*;
 use crate::paginas::*;
 use crate::w_comum as wc;
 use crate::{push, rebuild};
+
+mod defaults;
+mod optional;
+mod reset;
+
+pub use defaults::default_apps;
+pub use optional::optional_features;
 
 #[derive(Clone)]
 pub struct App {
@@ -174,8 +181,12 @@ fn detalhe(a: App) -> Page {
         r.literal_value = true;
     }
     p.groups.push(g0(rows));
-    let a2 = a.clone();
-    p.groups.push(g0(vec![button("Desinstalar este aplicativo", "Desinstalar…", move || desinstala(&a2), "")]));
+    let mut actions = Vec::new();
+    if !a.pacote.is_empty() {
+        actions.push(reset::row(&a));
+    }
+    actions.push(button("Desinstalar este aplicativo", "Desinstalar…", move || desinstala(&a), ""));
+    p.groups.push(g0(actions));
     p
 }
 pub fn instalados() -> Page {
@@ -200,7 +211,7 @@ pub fn instalados() -> Page {
             p.groups.push(gr);
         }
     }
-    p.groups.push(g(vec![wc::so_windows("Reparar ou redefinir apps da Store", "ms-settings:appsfeatures", "E os apps do sistema, que só o Windows desinstala")], "", ""));
+    p.groups.push(g(vec![wc::so_windows("Reparar apps da Store", "ms-settings:appsfeatures", "E os apps do sistema, que só o Windows desinstala")], "", ""));
     p
 }
 /// Geral > Aplicativos
@@ -209,10 +220,10 @@ pub fn pagina() -> Page {
     p.groups.push(g0(vec![
         link_v("Aplicativos Instalados", || crate::paginas::push_page("Aplicativos Instalados", instalados), 0xE71D, C_BLUE, || lista().map(|l| l.len().to_string()).unwrap_or_default()),
         link("Itens de Início", || crate::paginas::push_page("Itens de Início", crate::paginas::inicio), 0xE8FD, C_GRAY),
+        link("Aplicativos Padrão", || push_page("Aplicativos Padrão", default_apps), 0xE8B7, C_BLUE),
+        link("Recursos Opcionais", || push_page("Recursos Opcionais", optional_features), 0xE8B7, C_GRAY),
     ]));
     p.groups.push(g(vec![
-        wc::so_windows("Aplicativos Padrão", "ms-settings:defaultapps", "O navegador, o e-mail e o app de cada tipo de arquivo"),
-        wc::so_windows("Recursos Opcionais", "ms-settings:optionalfeatures", "Recursos extras do Windows"),
         wc::so_windows("Aplicativos para Sites", "ms-settings:appsforwebsites", "Sites que abrem num app"),
         wc::so_windows("Mapas Offline", "ms-settings:maps", ""),
         wc::so_windows("Reprodução de Vídeo", "ms-settings:videoplayback", "HDR em vídeo e economia de bateria"),
