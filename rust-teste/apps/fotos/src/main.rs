@@ -12,7 +12,7 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
-use comum::windows::Win32::Graphics::Gdi::HDC;
+use comum::windows::Win32::Graphics::Gdi::{BITMAPINFOHEADER, HDC};
 use comum::windows::Win32::Graphics::Imaging::*;
 use comum::windows::Win32::Storage::FileSystem::*;
 use comum::windows::Win32::System::Com::*;
@@ -289,12 +289,40 @@ fn scan_dir(dir: &std::path::Path, depth: i32, out: &mut Vec<ItemF>, shots_only:
             continue;
         }
         let low = nome.to_lowercase();
-        let shot = low.starts_with("captura de tela") || low.starts_with("screenshot") || dir_s.contains("Screenshots") || dir_s.contains("Capturas");
+        let shot = (low.starts_with("img_") && x == "png")
+            || low.starts_with("captura de tela") || low.starts_with("screenshot") || dir_s.contains("Screenshots") || dir_s.contains("Capturas");
         if shots_only && !shot {
             continue;
         }
         out.push(ItemF { path: e.path().to_string_lossy().into_owned(), time: md.last_write_time(), video: vid, shot });
     }
+}
+/// A biblioteca exportada do Fotos do iPhone traz o original e a versão editada (`IMG_1234_edited.jpeg`); como no
+/// Fotos do Mac, só a editada aparece. O .mov com o mesmo nome de uma foto é o vídeo de uma Live Photo e também fica
+/// escondido.
+fn esconder_originais_editados(v: &mut Vec<ItemF>) {
+    fn chave(p: &str) -> (String, String) {
+        let caminho = std::path::Path::new(p);
+        let pasta = caminho.parent().map(|d| d.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let stem = caminho.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+        (pasta, stem)
+    }
+    let editados: std::collections::HashSet<(String, String)> = v
+        .iter()
+        .filter_map(|i| {
+            let (pasta, stem) = chave(&i.path);
+            stem.strip_suffix("_edited").map(|s| (pasta, s.to_string()))
+        })
+        .collect();
+    let fotos: std::collections::HashSet<(String, String)> = v.iter().filter(|i| !i.video).map(|i| chave(&i.path)).collect();
+    v.retain(|i| {
+        let k = chave(&i.path);
+        if i.video {
+            !fotos.contains(&k)
+        } else {
+            !editados.contains(&k)
+        }
+    });
 }
 fn scan() {
     let h = wnd().0 as usize;
@@ -311,13 +339,23 @@ fn scan() {
         };
         let (pics, vids, desk) = (known(&FOLDERID_Pictures), known(&FOLDERID_Videos), known(&FOLDERID_Desktop));
         let mut v = Vec::new();
-        if !pics.is_empty() {
+        let pastas: Vec<String> = comum::ajustes::setting("fotos_pastas", "")
+            .split('|')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !pastas.is_empty() {
+            for d in &pastas {
+                scan_dir(std::path::Path::new(d), 0, &mut v, false);
+            }
+            esconder_originais_editados(&mut v);
+        } else if !pics.is_empty() {
             scan_dir(std::path::Path::new(&pics), 0, &mut v, false);
         }
-        if !vids.is_empty() && !vids.starts_with(&pics) {
+        if pastas.is_empty() && !vids.is_empty() && !vids.starts_with(&pics) {
             scan_dir(std::path::Path::new(&vids), 0, &mut v, false);
         }
-        if !desk.is_empty() {
+        if pastas.is_empty() && !desk.is_empty() {
             scan_dir(std::path::Path::new(&desk), 6, &mut v, true);
         }
         v.sort_by_key(|i| i.time);
@@ -777,6 +815,135 @@ fn load_full(p: &str) -> bool {
         }
         e.full = vec![0u8; (e.fw * e.fh * 4) as usize];
         cv.CopyPixels(std::ptr::null(), e.fw * 4, &mut e.full).is_ok()
+    }
+}
+/// Copia a foto selecionada: o arquivo (CF_HDROP, para colar no Finder/Explorer) e a imagem decodificada (CF_DIB,
+/// para colar em apps de conversa e editores). Vídeo vai só como arquivo.
+fn copiar() {
+    use comum::windows::Win32::System::DataExchange::*;
+    use comum::windows::Win32::System::Memory::*;
+    use comum::windows::Win32::System::Ole::CF_HDROP;
+    let p = sel_path();
+    if p.is_empty() {
+        return;
+    }
+    unsafe {
+        let wide: Vec<u16> = p.encode_utf16().chain([0, 0]).collect();
+        let header = std::mem::size_of::<DROPFILES>();
+        let mut drop = HGLOBAL::default();
+        if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, header + wide.len() * 2) {
+            let ptr = GlobalLock(g);
+            if !ptr.is_null() {
+                ptr.cast::<DROPFILES>().write(DROPFILES { pFiles: header as u32, fWide: TRUE, ..Default::default() });
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u8>().add(header).cast::<u16>(), wide.len());
+                let _ = GlobalUnlock(g);
+                drop = g;
+            } else {
+                let _ = GlobalFree(g);
+            }
+        }
+        let mut dib = HGLOBAL::default();
+        if !is_vid(&ext(&p)) {
+            if let Some((w, h, px)) = decodificar(&p) {
+                let header = std::mem::size_of::<BITMAPINFOHEADER>();
+                let row = (w * 4) as usize;
+                if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, header + row * h as usize) {
+                    let ptr = GlobalLock(g);
+                    if !ptr.is_null() {
+                        ptr.cast::<BITMAPINFOHEADER>().write(BITMAPINFOHEADER {
+                            biSize: header as u32,
+                            biWidth: w as i32,
+                            biHeight: h as i32,
+                            biPlanes: 1,
+                            biBitCount: 32,
+                            biSizeImage: (row * h as usize) as u32,
+                            ..Default::default()
+                        });
+                        let d = std::slice::from_raw_parts_mut(ptr.cast::<u8>().add(header), row * h as usize);
+                        for y in 0..h as usize {
+                            let src = &px[y * row..][..row];
+                            let dst = &mut d[(h as usize - 1 - y) * row..][..row];
+                            for x in 0..w as usize {
+                                let al = src[x * 4 + 3] as u32;
+                                for k in 0..3 {
+                                    dst[x * 4 + k] = (src[x * 4 + k] as u32 + (255 - al)).min(255) as u8;
+                                }
+                                dst[x * 4 + 3] = 255;
+                            }
+                        }
+                        let _ = GlobalUnlock(g);
+                        dib = g;
+                    } else {
+                        let _ = GlobalFree(g);
+                    }
+                }
+            }
+        }
+        let mut ok = false;
+        for _ in 0..10 {
+            ok = OpenClipboard(wnd()).is_ok();
+            if ok {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if ok {
+            let _ = EmptyClipboard();
+            if !drop.is_invalid() && SetClipboardData(CF_HDROP.0 as u32, HANDLE(drop.0)).is_ok() {
+                drop = HGLOBAL::default();
+            }
+            if !dib.is_invalid() && SetClipboardData(8 /* CF_DIB */, HANDLE(dib.0)).is_ok() {
+                dib = HGLOBAL::default();
+            }
+            let _ = CloseClipboard();
+        }
+        for g in [drop, dib] {
+            if !g.is_invalid() {
+                let _ = GlobalFree(g);
+            }
+        }
+    }
+}
+/// Decodifica a foto inteira (já girada pela orientação EXIF) em BGRA pré-multiplicado.
+fn decodificar(p: &str) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let f = wic()?;
+        let pw = wz(p);
+        let dec = f.CreateDecoderFromFilename(pc(&pw), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+        let fr = dec.GetFrame(0).ok()?;
+        let mut src: IWICBitmapSource = fr.cast().ok()?;
+        let mut o = 1u16;
+        if let Ok(q) = fr.GetMetadataQueryReader() {
+            for k in [w!("/app1/ifd/{ushort=274}"), w!("/ifd/{ushort=274}")] {
+                let mut v = PROPVARIANT::default();
+                if q.GetMetadataByName(k, &mut v).is_ok() {
+                    if let Ok(x) = u16::try_from(&v) {
+                        o = x;
+                        break;
+                    }
+                }
+            }
+        }
+        let t = match o {
+            3 => WICBitmapTransformRotate180,
+            6 => WICBitmapTransformRotate90,
+            8 => WICBitmapTransformRotate270,
+            _ => WICBitmapTransformRotate0,
+        };
+        if t != WICBitmapTransformRotate0 {
+            if let Ok(rot) = f.CreateBitmapFlipRotator() {
+                if rot.Initialize(&fr, t).is_ok() {
+                    src = rot.cast().ok()?;
+                }
+            }
+        }
+        let cv = f.CreateFormatConverter().ok()?;
+        cv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        cv.GetSize(&mut w, &mut h).ok()?;
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        cv.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
+        Some((w, h, px))
     }
 }
 fn make_preview() {
@@ -1329,6 +1496,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     let Ok(mm) = CreatePopupMenu() else { return LRESULT(0) };
                     append_menu(mm, MF_STRING, 1, &tr("Abrir"));
                     append_menu(mm, MF_STRING, 2, &if fav { tr("Remover dos Favoritos") } else { tr("Favoritar") });
+                    append_menu(mm, MF_STRING, 5, &tr("Copiar"));
                     append_menu(mm, MF_STRING, 3, &tr("Mostrar no Finder"));
                     let _ = AppendMenuW(mm, MF_SEPARATOR, 0, PCWSTR::null());
                     append_menu(mm, MF_STRING, 4, &tr("Mover para o Lixo"));
@@ -1339,6 +1507,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         2 => toggle_fav(),
                         3 => mostrar_no_finder(),
                         4 => trash(),
+                        5 => copiar(),
                         _ => {}
                     }
                 }
@@ -1364,6 +1533,8 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     zoom(1.2);
                 } else if ctrl && (k == VK_OEM_MINUS.0 || k == VK_SUBTRACT.0) {
                     zoom(1.0 / 1.2);
+                } else if ctrl && k == 'C' as u16 {
+                    copiar();
                 } else if ctrl && k == 'W' as u16 {
                     let _ = DestroyWindow(h);
                 } else if k == VK_RETURN.0 || k == VK_SPACE.0 {
