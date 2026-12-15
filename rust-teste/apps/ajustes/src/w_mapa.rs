@@ -49,6 +49,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("aplicativos", "geral", apps),
         ("instalados", "geral", Instalados),
         ("windowsupdate", "geral", wu),
+        ("instalacao-manual", "geral", Pagina("Baixar e instalar", crate::w_update::manual_page)),
         ("datahora", "geral", hora),
         ("idiomaregiao", "geral", idioma),
         ("proxies", "rede", proxy),

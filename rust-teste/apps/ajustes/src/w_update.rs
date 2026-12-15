@@ -10,6 +10,7 @@ use crate::paginas::*;
 use crate::rebuild;
 use crate::w_comum as wc;
 
+mod manual;
 mod orchestrator;
 use orchestrator::{ScanResult, Update};
 
@@ -120,7 +121,7 @@ fn fallback_scan() -> ScanResult {
 }
 
 fn procura() {
-    if crate::modo_foto() {
+    if crate::modo_foto() || manual::running() {
         return;
     }
     let mut current = E.lock().unwrap_or_else(|error| error.into_inner());
@@ -148,6 +149,7 @@ fn procura() {
                 _ => ScanFeedback::Failed,
             };
         });
+        manual::invalidate_list();
         crate::na_interface(Box::new(rebuild));
         le();
     });
@@ -192,6 +194,10 @@ pub fn historico() -> Page {
     p
 }
 
+pub fn manual_page() -> Page {
+    manual::page()
+}
+
 pub fn pagina() -> Page {
     let mut p = Page::default();
     let e = est();
@@ -203,7 +209,10 @@ pub fn pagina() -> Page {
         }
         le();
     }
-    let status = if e.procurando || e.orchestrator_scanning {
+    let installing = manual::running();
+    let status = if installing {
+        tr("Baixando e instalando a atualização…")
+    } else if e.procurando || e.orchestrator_scanning {
         tr("Procurando atualizações…")
     } else if e.reiniciar {
         tr("Reinicie o computador para terminar de instalar as atualizações.")
@@ -226,7 +235,7 @@ pub fn pagina() -> Page {
     p.groups.push(plain(hero(0xE895, C_GRAY, "Windows Update", "")));
     let mut topo = vec![button(&status, if e.procurando { "Procurando…" } else { "Verificar Agora" }, procura, &busca)];
     topo[0].literal_value = true;
-    topo[0].enabled = !e.procurando;
+    topo[0].enabled = !installing && !e.procurando;
     topo.push(button("Atualizar estado", "Atualizar", le, ""));
     if let Some(updates) = &e.pendentes {
         for update in updates {
@@ -239,7 +248,7 @@ pub fn pagina() -> Page {
             }, 0xE896, C_BLUE));
         }
     }
-    topo.push(wc::so_windows("Baixar e instalar", "ms-settings:windowsupdate", "O Windows instala e pode pedir para reiniciar"));
+    topo.push(button("Baixar e instalar", "Selecionar", manual::open, ""));
     if e.reiniciar {
         topo.push(wc::so_windows("Reiniciar agora", "ms-settings:windowsupdate-restartoptions", "Escolha quando reiniciar"));
     }
@@ -276,6 +285,7 @@ fn update_details(update: &Update) -> Page {
         row.literal_value = true;
         rows.push(row);
     }
-    rows.push(wc::so_windows("Baixar e instalar", "ms-settings:windowsupdate", ""));
+    let id = update.id.clone();
+    rows.push(button("Baixar e instalar", "Selecionar", move || manual::open_for(&id), ""));
     Page { groups: vec![g0(rows)], ..Default::default() }
 }
