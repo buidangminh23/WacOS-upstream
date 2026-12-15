@@ -27,6 +27,7 @@ use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
+use comum::windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -41,6 +42,53 @@ const RESUME_PAGE_PROPERTY: PCWSTR = w!("WacOSAppStoreResumePage");
 const UPDATE_CLOSE: usize = 1;
 const UPDATE_IDLE: LRESULT = LRESULT(1);
 const UPDATE_BUSY: LRESULT = LRESULT(2);
+
+struct StartupGate(HANDLE);
+
+impl StartupGate {
+    fn acquire() -> Option<Self> {
+        let path = std::env::current_exe().ok()?;
+        let scope = path.to_string_lossy().to_lowercase();
+        let hash = scope.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        let name = wz(&format!("Local\\WacOSAppStoreStartup-{hash:016x}"));
+        unsafe {
+            let lock = CreateMutexW(None, false, pc(&name)).ok()?;
+            match WaitForSingleObject(lock, 15000) {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Some(Self(lock)),
+                _ => {
+                    let _ = CloseHandle(lock);
+                    None
+                }
+            }
+        }
+    }
+}
+
+impl Drop for StartupGate {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+fn existing_store_window() -> Option<HWND> {
+    let class = wz(CLASSE);
+    let mut after = None;
+    loop {
+        let hwnd = unsafe { FindWindowExW(None, after.as_ref(), pc(&class), None).ok()? };
+        if hwnd.0.is_null() {
+            return None;
+        }
+        if unsafe { IsWindowVisible(hwnd).as_bool() } {
+            return Some(hwnd);
+        }
+        after = Some(hwnd);
+    }
+}
 
 #[derive(Clone, Copy)]
 enum SidebarIcon {
@@ -2025,8 +2073,10 @@ fn main() {
     // o primeiro argumento que não é opção: um link ms-windows-store: ou "produto:ID"...
     // (o que vem depois de uma opção "--x" é o valor dela, não um link)
     let arg = (1..args.len()).find(|&i| !args[i].starts_with("--") && !args[i - 1].starts_with("--")).map(|i| args[i].clone()).or_else(|| arg_valor("--tela")).unwrap_or_default();
-    if !app2d::modo_foto() {
-        if let Some(outra) = find_window(CLASSE) {
+    let photo = app2d::modo_foto();
+    let startup_gate = if photo { None } else { StartupGate::acquire() };
+    if !photo {
+        if let Some(outra) = existing_store_window() {
             if update_minimized {
                 return;
             }
@@ -2044,6 +2094,9 @@ fn main() {
                 }
             }
             return;
+        }
+        if startup_gate.is_none() {
+            std::process::exit(1);
         }
     }
     if !app2d::init() {
@@ -2127,5 +2180,6 @@ fn main() {
     // modo foto: a busca e as listas vêm da rede; a foto espera sair o "Carregando…" e as imagens pedidas (até 15 s)
     app2d::foto_aguardar(|| a().carregando || a().imgs.values().any(|i| i.px.is_none() && i.bmp.is_none()));
     show(h, if update_minimized { SW_SHOWMINNOACTIVE } else { SW_SHOWNORMAL });
+    drop(startup_gate);
     std::process::exit(run());
 }
