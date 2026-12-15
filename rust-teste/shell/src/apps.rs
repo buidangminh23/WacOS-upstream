@@ -465,9 +465,6 @@ fn claude_desktop(id: &str, exe: &str) -> bool {
             package.starts_with("claude_") && package.ends_with("__pzs8sxrjxfjjc") && entry == r"app\claude.exe"
         })
 }
-pub(crate) fn is_claude_desktop_window(window: HWND) -> bool {
-    claude_desktop("", &lower(&exe_of_window(window)))
-}
 fn alternate_pin(pins: &[App], id: &str, exe: &str, profile_icon: impl FnOnce() -> String) -> Option<usize> {
     if chrome_browser(id, exe) {
         let icon = profile_icon();
