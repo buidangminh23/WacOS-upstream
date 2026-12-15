@@ -345,6 +345,10 @@ fn forward(m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     }
     let mut r = 0usize;
     unsafe {
+        if !InSendMessage().as_bool() {
+            let _ = PostMessageW(ex, m, w_, l);
+            return LRESULT(0);
+        }
         if SendMessageTimeoutW(ex, m, w_, l, SMTO_ABORTIFHUNG | SMTO_NORMAL, 300, Some(&mut r)).0 != 0 {
             LRESULT(r as isize)
         } else {
@@ -466,8 +470,11 @@ unsafe extern "system" fn tray_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
             let msg = *(cd.lpData as *const u32).add(1);
             std::ptr::copy_nonoverlapping(src, &mut n as *mut _ as *mut u8, len);
             let ours = on_notify(msg, &n);
-            let theirs = forward(m, w_, l);
-            return LRESULT((ours || theirs.0 != 0) as isize);
+            if ours {
+                crate::tray_relay::queue(explorer_tray(), w_, cd);
+                return LRESULT(1);
+            }
+            return LRESULT((forward(m, w_, l).0 != 0) as isize);
         }
         return forward(m, w_, l);
     }
