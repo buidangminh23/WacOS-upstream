@@ -1,7 +1,7 @@
 //! Memórias e Lugares do Fotos (só no desenho novo, Tahoe e Golden Gate), como no Fotos do Mac.
 //! Memórias: "Neste Dia" (fotos de dias como hoje em anos passados), os passeios (fotos tiradas perto umas das outras
 //! no tempo, com o nome do lugar quando têm GPS) e "O Melhor de <ano>".
-//! Lugares: as fotos com GPS num mapa (blocos do OpenStreetMap; no tema escuro a claridade é invertida), juntas em
+//! Lugares: as fotos com GPS num mapa (blocos do OpenStreetMap repintados com as cores do Apple Maps), juntas em
 //! grupos com a quantidade; arrastar move, a roda aproxima, clicar num grupo mostra as fotos dele.
 //! O GPS sai do EXIF pelo WIC numa thread e fica em fotos-gps.txt; os nomes dos lugares vêm do Nominatim (uma
 //! consulta por segundo, guardados em fotos-lugares.txt); os blocos ficam em %LOCALAPPDATA%\WacOS\FotosMapa.
@@ -32,6 +32,8 @@ pub struct Sub {
     pub titulo: String,
     pub itens: Vec<usize>,
     pub geo: Option<String>,
+    /// centro das fotos com GPS, para o botão "Abrir no Mapas"
+    pub pos: Option<(f64, f64)>,
 }
 
 type TileKey = (i32, i32, i32, bool);
@@ -385,7 +387,8 @@ pub fn itens_visao() -> Vec<usize> {
 
 pub fn abrir_memoria(n: usize) {
     let Some(m) = c().memorias.get(n) else { return };
-    c().sub = Some(Sub { titulo: m.titulo.clone(), itens: m.itens.clone(), geo: None });
+    let pos = centro(&m.itens);
+    c().sub = Some(Sub { titulo: m.titulo.clone(), itens: m.itens.clone(), geo: None, pos });
     a().sel = -1;
     filter();
     a().scroll = scroll_start();
@@ -506,16 +509,8 @@ fn tile_worker(q: Fila<TileKey>, h: usize) {
             }
         }
         let mut img = if arq.exists() { decodificar(&arq.to_string_lossy()) } else { None };
-        if escuro {
-            // mapa escuro: inverte a claridade e mantém o matiz (água azul, parques verdes), um pouco mais apagado
-            if let Some((_, _, px)) = &mut img {
-                for p in px.chunks_exact_mut(4) {
-                    let (mx, mn) = (p[0].max(p[1]).max(p[2]) as i32, p[0].min(p[1]).min(p[2]) as i32);
-                    for c in &mut p[..3] {
-                        *c = (((*c as i32 + 255 - mx - mn).clamp(0, 255)) * 82 / 100) as u8;
-                    }
-                }
-            }
+        if let Some((_, _, px)) = &mut img {
+            estilo_apple(px, escuro);
         }
         let ptr = Box::into_raw(Box::new((k, img)));
         unsafe {
@@ -525,6 +520,85 @@ fn tile_worker(q: Fila<TileKey>, h: usize) {
         }
     }
 }
+/// Cores do Apple Maps (claro e escuro) aplicadas aos blocos do OpenStreetMap: cada pixel é classificado pela cor do
+/// estilo padrão do OSM (fundo, água, vegetação, vias, texto) e repintado com a cor equivalente do Apple Maps,
+/// misturada com a cor do texto pela claridade, para manter o antisserrilhado das bordas e das letras.
+struct Paleta {
+    terra: [f32; 3],
+    quadra: [f32; 3],
+    agua: [f32; 3],
+    verde: [f32; 3],
+    via: [f32; 3],
+    via_maior: [f32; 3],
+    texto: [f32; 3],
+}
+const CLARO: Paleta = Paleta {
+    terra: [247.0, 246.0, 242.0],
+    quadra: [236.0, 235.0, 231.0],
+    agua: [158.0, 203.0, 246.0],
+    verde: [196.0, 229.0, 181.0],
+    via: [255.0, 255.0, 255.0],
+    via_maior: [253.0, 219.0, 128.0],
+    texto: [92.0, 96.0, 105.0],
+};
+const ESCURO: Paleta = Paleta {
+    terra: [55.0, 67.0, 91.0],
+    quadra: [63.0, 72.0, 95.0],
+    agua: [36.0, 52.0, 119.0],
+    verde: [27.0, 86.0, 90.0],
+    via: [103.0, 117.0, 139.0],
+    via_maior: [124.0, 137.0, 160.0],
+    texto: [198.0, 211.0, 232.0],
+};
+fn mistura(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+fn estilo_apple(px: &mut [u8], escuro: bool) {
+    let pl = if escuro { &ESCURO } else { &CLARO };
+    for p in px.chunks_exact_mut(4) {
+        let (b, g, r) = (p[0] as f32, p[1] as f32, p[2] as f32);
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        let ch = mx - mn;
+        let out = if ch < 20.0 {
+            // neutro: texto escuro -> fundo (242) -> vias brancas (255); quadras residenciais ficam entre os dois
+            if mx >= 247.0 {
+                mistura(pl.terra, pl.via, (mx - 244.0) / 9.0)
+            } else if mx >= 236.0 {
+                pl.terra
+            } else if mx >= 200.0 {
+                mistura(pl.quadra, pl.terra, (mx - 200.0) / 36.0)
+            } else {
+                mistura(pl.texto, pl.quadra, (mx - 60.0) / 140.0)
+            }
+        } else {
+            let hue = if mx == r {
+                60.0 * (((g - b) / ch).rem_euclid(6.0))
+            } else if mx == g {
+                60.0 * ((b - r) / ch + 2.0)
+            } else {
+                60.0 * ((r - g) / ch + 4.0)
+            };
+            let (cor, refl) = if (170.0..=230.0).contains(&hue) {
+                (pl.agua, 223.0)
+            } else if (65.0..170.0).contains(&hue) {
+                (pl.verde, 209.0)
+            } else if (250.0..330.0).contains(&hue) {
+                (pl.quadra, 230.0) // fronteiras roxas: quase somem, como no Apple Maps
+            } else if ch > 40.0 {
+                (pl.via_maior, 246.0)
+            } else {
+                (pl.quadra, 235.0)
+            };
+            mistura(pl.texto, cor, (mx - 60.0) / (refl - 60.0))
+        };
+        p[0] = out[2] as u8;
+        p[1] = out[1] as u8;
+        p[2] = out[0] as u8;
+        p[3] = 255;
+    }
+}
+
 pub fn tile_chegou(k: TileKey, img: Option<(u32, u32, Vec<u8>)>) {
     if let (Some(img), Some(t)) = (img, c().mapa.tiles.get_mut(&k)) {
         t.px = Some(img);
@@ -700,13 +774,27 @@ pub fn mouse_mapa(m: u32, x: f32, y: f32) -> bool {
 }
 fn abrir_grupo(mut itens: Vec<usize>) {
     itens.sort_by_key(|&i| a().all[i].time);
-    let (geo, titulo) = match centro(&itens) {
+    let pos = centro(&itens);
+    let (geo, titulo) = match pos {
         Some((la, lo)) => (Some(chave_geo(la, lo)), nome_lugar(la, lo).unwrap_or_else(|| tr("Lugares"))),
         None => (None, tr("Lugares")),
     };
-    c().sub = Some(Sub { titulo, itens, geo });
+    c().sub = Some(Sub { titulo, itens, geo, pos });
     a().sel = -1;
     filter();
     a().scroll = scroll_start();
     invalidate();
+}
+
+/// Abre o Mapas do WacOS (o Apple Maps da web) no lugar das fotos abertas
+pub fn abrir_no_mapas() {
+    let Some(sub) = &c().sub else { return };
+    let Some((la, lo)) = sub.pos else { return };
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) else { return };
+    let q = comum::rede::url_encode(&sub.titulo);
+    let url = format!("https://maps.apple.com/?ll={la:.5},{lo:.5}&z=14&q={q}");
+    let _ = std::process::Command::new(dir.join("WacOSMaps.exe")).arg("--url").arg(url).spawn();
+}
+pub fn tem_lugar() -> bool {
+    c().sub.as_ref().is_some_and(|s| s.pos.is_some())
 }

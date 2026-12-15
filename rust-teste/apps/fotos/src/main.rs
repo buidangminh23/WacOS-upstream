@@ -787,6 +787,13 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         a().gh.push((11, 0, r));
         r_.set(r_.get() - 8.0);
     }
+    if colecoes::tem_lugar() {
+        // Abrir no Mapas: o Apple Maps (app Mapas) no lugar destas fotos
+        let r = group(36.0);
+        glyph("\u{E707}", r, text_c);
+        a().gh.push((21, 0, r));
+        r_.set(r_.get() - 8.0);
+    }
     {
         let r = group(146.0);
         let fav = a().sel >= 0 && a().fav.contains(&sel_path());
@@ -1524,6 +1531,7 @@ fn click_golden(h: HWND, m: u32, x: f32, y: f32) -> bool {
             20 => {
                 colecoes::voltar();
             }
+            21 => colecoes::abrir_no_mapas(),
             2 => sidebar_toggle(),
             3 if colecoes::principal() && a().view == colecoes::V_LUGARES => colecoes::zoom_mapa(-1, None),
             4 if colecoes::principal() && a().view == colecoes::V_LUGARES => colecoes::zoom_mapa(1, None),
