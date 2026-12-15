@@ -6,7 +6,7 @@ use super::*;
 
 pub const V_ALBUNS: i32 = 8;
 /// onde começa a lista de álbuns na barra lateral, e a altura de cada linha
-pub const Y_ALBUNS: f32 = 452.0;
+pub const Y_ALBUNS: f32 = 484.0;
 pub const LINHA: f32 = 32.0;
 
 #[derive(Default)]

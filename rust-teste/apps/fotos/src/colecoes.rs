@@ -88,7 +88,7 @@ fn chave_geo(lat: f64, lon: f64) -> String {
 }
 
 fn camera(i: &ItemF) -> bool {
-    !i.shot && ext(&i.path) != "png"
+    !i.shot && i.lixo.is_none() && ext(&i.path) != "png"
 }
 
 // ======================= GPS
@@ -157,7 +157,7 @@ pub fn ler_gps(f: &IWICImagingFactory, p: &str) -> Option<(f64, f64)> {
 
 /// Depois da varredura: o GPS de cada foto, do cache (mesmo caminho e mesma data) ou do EXIF
 pub fn iniciar_gps() {
-    let itens: Vec<(String, u64)> = a().all.iter().filter(|i| !i.video).map(|i| (i.path.clone(), i.time)).collect();
+    let itens: Vec<(String, u64)> = a().all.iter().filter(|i| !i.video && i.lixo.is_none()).map(|i| (i.path.clone(), i.time)).collect();
     let h = wnd().0 as usize;
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

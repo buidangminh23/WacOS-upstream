@@ -414,7 +414,7 @@ pub fn iniciar() {
         p().de_novo = true;
         return;
     }
-    let itens: Vec<(String, u64)> = a().all.iter().filter(|i| !i.video && !i.shot && p().vistos.get(&i.path) != Some(&i.time)).map(|i| (i.path.clone(), i.time)).collect();
+    let itens: Vec<(String, u64)> = a().all.iter().filter(|i| !i.video && !i.shot && i.lixo.is_none() && p().vistos.get(&i.path) != Some(&i.time)).map(|i| (i.path.clone(), i.time)).collect();
     agrupar();
     if itens.is_empty() {
         return;
