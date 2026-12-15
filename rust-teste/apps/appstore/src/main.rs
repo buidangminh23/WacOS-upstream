@@ -19,6 +19,10 @@ use std::collections::{HashMap, HashSet};
 use comum::app2d::{self, *};
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
+use comum::windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_ALTERNATE, D2D_SIZE_F,
+};
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -38,9 +42,9 @@ enum SidebarIcon {
     Star,
     Controller,
     Palette,
-    Briefcase,
+    PaperPlane,
     Play,
-    Code,
+    Braces,
     Grid,
     Download,
 }
@@ -49,9 +53,9 @@ const ABAS: [(&str, SidebarIcon); 8] = [
     ("Descobrir", SidebarIcon::Star),
     ("Arcade", SidebarIcon::Controller),
     ("Criar", SidebarIcon::Palette),
-    ("Trabalhar", SidebarIcon::Briefcase),
+    ("Trabalhar", SidebarIcon::PaperPlane),
     ("Jogar", SidebarIcon::Play),
-    ("Desenvolver", SidebarIcon::Code),
+    ("Desenvolver", SidebarIcon::Braces),
     ("Categorias", SidebarIcon::Grid),
     ("Atualizações", SidebarIcon::Download),
 ];
@@ -1058,80 +1062,153 @@ fn tela_produto(id: &str, x: f32, mut y: f32, larg: f32) -> f32 {
 }
 
 // ---- barra lateral e barra de cima
+fn paint_sidebar_path(
+    color: Cor,
+    stroke: Option<f32>,
+    draw: impl FnOnce(&ID2D1GeometrySink),
+) {
+    unsafe {
+        let Ok(geometry) = d2d().CreatePathGeometry() else { return };
+        let Ok(sink) = geometry.Open() else { return };
+        sink.SetFillMode(D2D1_FILL_MODE_ALTERNATE);
+        draw(&sink);
+        if sink.Close().is_err() {
+            return;
+        }
+        br().SetColor(&color);
+        if let Some(width) = stroke {
+            let props = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                miterLimit: 2.0,
+                ..Default::default()
+            };
+            let style = d2d().CreateStrokeStyle(&props, None).ok();
+            app2d::rt().DrawGeometry(&geometry, br(), width, style.as_ref());
+        } else {
+            app2d::rt().FillGeometry(&geometry, br(), None);
+        }
+    }
+}
+
+unsafe fn sidebar_circle(sink: &ID2D1GeometrySink, center: Ponto, radius: f32) {
+    sink.BeginFigure(pt(center.x + radius, center.y), D2D1_FIGURE_BEGIN_FILLED);
+    for offset in [-radius, radius] {
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: pt(center.x + offset, center.y),
+            size: D2D_SIZE_F { width: radius, height: radius },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        });
+    }
+    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+}
+
+unsafe fn sidebar_polygon(sink: &ID2D1GeometrySink, points: &[Ponto]) {
+    if let Some((&first, tail)) = points.split_first() {
+        sink.BeginFigure(first, D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLines(tail);
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+    }
+}
+
 fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
-    const STROKE: f32 = 1.5;
+    const STROKE: f32 = 1.2;
 
     let point = |(x, y)| pt(center.x + x, center.y + y);
     let rect = |left, top, right, bottom| rf(center.x + left, center.y + top, center.x + right, center.y + bottom);
+    let curve = |sink: &ID2D1GeometrySink, a, b, c| unsafe {
+        sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+            point1: point(a),
+            point2: point(b),
+            point3: point(c),
+        });
+    };
     match icon {
-        SidebarIcon::Star => polyline(
-            &[
-                (0.0, -7.5), (2.2, -2.6), (7.7, -2.3), (3.5, 1.3), (4.8, 6.7),
-                (0.0, 3.8), (-4.8, 6.7), (-3.5, 1.3), (-7.7, -2.3), (-2.2, -2.6),
-            ].map(point),
-            color, STROKE, true,
-        ),
-        SidebarIcon::Controller => {
-            polyline(
+        SidebarIcon::Star => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+            sidebar_polygon(
+                sink,
                 &[
-                    (-3.8, -4.5), (3.8, -4.5), (5.7, -3.7), (7.2, -1.4), (8.0, 2.4),
-                    (7.6, 4.6), (5.9, 5.2), (3.0, 2.8), (-3.0, 2.8), (-5.9, 5.2),
-                    (-7.6, 4.6), (-8.0, 2.4), (-7.2, -1.4), (-5.7, -3.7),
+                    (0.0, -7.1), (2.1, -2.4), (7.3, -2.0), (3.4, 1.6), (4.6, 6.5),
+                    (0.0, 3.7), (-4.6, 6.5), (-3.4, 1.6), (-7.3, -2.0), (-2.1, -2.4),
                 ].map(point),
-                color, STROKE, true,
             );
-            strokes(
-                &[
-                    (point((-5.3, -0.8)), point((-1.7, -0.8))),
-                    (point((-3.5, -2.6)), point((-3.5, 1.0))),
-                ],
-                color, STROKE,
-            );
-            circle(point((3.0, 0.2)), 0.8, color, true, 0.0);
-            circle(point((5.0, -1.5)), 0.8, color, true, 0.0);
+        }),
+        SidebarIcon::Controller => {
+            paint_sidebar_path(color, None, |sink| unsafe {
+                sink.BeginFigure(point((-4.5, -5.1)), D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLine(point((4.5, -5.1)));
+                curve(sink, (7.3, -5.1), (9.0, -2.2), (9.1, 1.2));
+                curve(sink, (9.5, 4.4), (7.9, 6.5), (5.5, 5.0));
+                curve(sink, (4.7, 4.5), (3.7, 3.0), (2.1, 2.8));
+                sink.AddLine(point((-2.1, 2.8)));
+                curve(sink, (-3.7, 3.0), (-4.7, 4.5), (-5.5, 5.0));
+                curve(sink, (-7.9, 6.5), (-9.5, 4.4), (-9.1, 1.2));
+                curve(sink, (-9.0, -2.2), (-7.3, -5.1), (-4.5, -5.1));
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sidebar_polygon(sink, &[
+                    (-5.6, -2.0), (-4.4, -2.0), (-4.4, -3.3), (-3.2, -3.3),
+                    (-3.2, -2.0), (-1.9, -2.0), (-1.9, -0.8), (-3.2, -0.8),
+                    (-3.2, 0.5), (-4.4, 0.5), (-4.4, -0.8), (-5.6, -0.8),
+                ].map(point));
+                sidebar_circle(sink, point((3.1, -0.3)), 0.85);
+                sidebar_circle(sink, point((5.6, -2.4)), 0.85);
+            });
         }
         SidebarIcon::Palette => {
-            polyline(
-                &[
-                    (0.0, -7.2), (3.6, -6.8), (6.6, -4.7), (7.7, -1.9), (7.3, 0.2),
-                    (5.8, 1.3), (3.0, 1.2), (1.9, 2.3), (2.5, 4.5), (1.9, 6.2),
-                    (-0.5, 7.0), (-3.9, 6.0), (-6.4, 3.4), (-7.4, 0.1), (-6.3, -3.5),
-                    (-3.8, -6.1),
-                ].map(point),
-                color, STROKE, true,
-            );
-            for dot in [(-4.2, 0.6), (-2.7, -3.2), (0.9, -4.3), (4.3, -2.5)] {
-                circle(point(dot), 0.85, color, true, 0.0);
+            paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+                sink.BeginFigure(point((0.15, -7.0)), D2D1_FIGURE_BEGIN_HOLLOW);
+                curve(sink, (-4.1, -7.0), (-7.7, -3.9), (-7.6, -0.5));
+                curve(sink, (-7.5, 1.4), (-5.6, 2.1), (-4.2, 1.4));
+                curve(sink, (-2.8, 0.6), (-1.4, 1.5), (-2.0, 2.8));
+                curve(sink, (-3.1, 5.2), (-1.6, 7.0), (0.7, 6.9));
+                curve(sink, (4.6, 6.7), (7.5, 4.1), (7.6, 0.5));
+                curve(sink, (7.7, -4.1), (4.2, -7.0), (0.15, -7.0));
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            });
+            for dot in [(-4.4, -2.1), (-1.6, -4.2), (2.1, -4.0), (4.4, -1.6)] {
+                circle(point(dot), 0.72, color, true, 0.0);
             }
         }
-        SidebarIcon::Briefcase => {
-            stroke_rect(rect(-7.2, -3.5, 7.2, 6.3), color, 1.5, STROKE);
-            polyline(
-                &[(-2.7, -3.5), (-2.7, -5.9), (2.7, -5.9), (2.7, -3.5)].map(point),
-                color, STROKE, false,
+        SidebarIcon::PaperPlane => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+            sidebar_polygon(
+                sink,
+                &[(-7.1, -5.2), (7.9, -0.9), (-5.7, 6.4), (-3.8, 0.7)].map(point),
             );
-            line(point((-7.2, 0.3)), point((7.2, 0.3)), color, STROKE);
-            line(point((0.0, 0.3)), point((0.0, 2.1)), color, STROKE);
-        }
-        SidebarIcon::Play => polyline(
-            &[(-4.4, -7.1), (7.2, 0.0), (-4.4, 7.1)].map(point),
-            color, STROKE, true,
-        ),
-        SidebarIcon::Code => {
-            polyline(&[(-4.0, -3.8), (-8.0, 0.0), (-4.0, 3.8)].map(point), color, STROKE, false);
-            line(point((2.3, -6.7)), point((-2.3, 6.7)), color, STROKE);
-            polyline(&[(4.0, -3.8), (8.0, 0.0), (4.0, 3.8)].map(point), color, STROKE, false);
-        }
+            sink.BeginFigure(point((-3.8, 0.7)), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLine(point((4.5, -0.45)));
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        }),
+        SidebarIcon::Play => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+            sidebar_polygon(sink, &[(-4.6, -6.6), (6.1, 0.0), (-4.6, 6.6)].map(point));
+        }),
+        SidebarIcon::Braces => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+            for side in [-1.0, 1.0] {
+                let p = |x: f32, y: f32| (x * side, y);
+                sink.BeginFigure(point(p(2.15, -7.3)), D2D1_FIGURE_BEGIN_HOLLOW);
+                curve(sink, p(4.2, -7.3), p(4.5, -6.4), p(4.5, -4.8));
+                sink.AddLine(point(p(4.5, -2.5)));
+                curve(sink, p(4.5, -0.9), p(5.1, 0.0), p(6.7, 0.0));
+                curve(sink, p(5.1, 0.0), p(4.5, 0.9), p(4.5, 2.5));
+                sink.AddLine(point(p(4.5, 4.8)));
+                curve(sink, p(4.5, 6.4), p(4.2, 7.3), p(2.15, 7.3));
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+        }),
         SidebarIcon::Grid => {
-            for (left, top) in [(-6.6, -6.6), (1.1, -6.6), (-6.6, 1.1), (1.1, 1.1)] {
-                stroke_rect(rect(left, top, left + 5.5, top + 5.5), color, 1.0, STROKE);
+            for (left, top) in [(-7.6, -7.6), (1.4, -7.6), (-7.6, 1.4), (1.4, 1.4)] {
+                stroke_rect(rect(left, top, left + 6.2, top + 6.2), color, 1.25, STROKE);
             }
         }
-        SidebarIcon::Download => {
-            circle(center, 7.4, color, false, STROKE);
-            line(point((0.0, -3.7)), point((0.0, 3.4)), color, STROKE);
-            polyline(&[(-2.8, 0.6), (0.0, 3.4), (2.8, 0.6)].map(point), color, STROKE, false);
-        }
+        SidebarIcon::Download => paint_sidebar_path(color, None, |sink| unsafe {
+            sidebar_circle(sink, center, 8.3);
+            sidebar_polygon(sink, &[
+                (-0.73, -4.6), (0.73, -4.6), (0.73, 2.0), (2.93, -0.05), (3.91, 1.0),
+                (0.0, 4.85), (-3.91, 1.0), (-2.93, -0.05), (-0.73, 2.0),
+            ].map(point));
+        }),
     }
 }
 
