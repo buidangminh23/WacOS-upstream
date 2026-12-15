@@ -12,6 +12,7 @@ const ICON_OFFSET: usize = 8 + 20;
 const MESSAGE_OFFSET: usize = 4;
 const NIF_ICON_FLAG: u32 = 2;
 const NIM_MODIFY_MESSAGE: u32 = 1;
+const NIM_DELETE_MESSAGE: u32 = 2;
 const MAX_WAITING: usize = 64;
 const EXPLORER_TIMEOUT_MS: u32 = 3000;
 
@@ -41,6 +42,10 @@ fn own_icon(data: &mut [u8], copy: impl Fn(isize) -> Option<isize>) -> Option<is
 
 fn can_skip(data: &[u8], waiting: usize) -> bool {
     waiting >= MAX_WAITING && field(data, MESSAGE_OFFSET) == NIM_MODIFY_MESSAGE
+}
+
+pub fn accepted(known: bool, message: u32) -> bool {
+    known || message == NIM_DELETE_MESSAGE
 }
 
 fn updates() -> &'static Sender<Update> {
@@ -116,6 +121,16 @@ mod tests {
         for kept in [0, 2, 4] {
             data[MESSAGE_OFFSET] = kept;
             assert!(!can_skip(&data, MAX_WAITING * 2));
+        }
+    }
+
+    #[test]
+    fn removing_an_unknown_icon_succeeds_and_changing_one_asks_for_it_again() {
+        assert!(accepted(false, NIM_DELETE_MESSAGE));
+        assert!(!accepted(false, NIM_MODIFY_MESSAGE));
+        assert!(!accepted(false, 4));
+        for message in 0..=4 {
+            assert!(accepted(true, message));
         }
     }
 
