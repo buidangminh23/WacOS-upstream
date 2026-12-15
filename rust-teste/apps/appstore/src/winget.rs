@@ -3,13 +3,13 @@
 //! O estado (apps da Store instalados e atualizações disponíveis) vem das tabelas do `winget list` e `winget upgrade`.
 //! Nada de conta nem senha: app pago, ou que o winget não consegue pegar sem conta, abre na Microsoft Store.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -116,6 +116,9 @@ pub fn tabela(t: &str) -> Vec<Vec<String>> {
         if l.trim().is_empty() {
             break;
         }
+        if l.contains("--include-unknown") {
+            continue;
+        }
         let mut campos = vec![String::new(); ini.len()];
         let mut col = 0usize;
         for c in l.chars() {
@@ -124,7 +127,12 @@ pub fn tabela(t: &str) -> Vec<Vec<String>> {
             col += larg(c);
         }
         let campos: Vec<String> = campos.into_iter().map(|s| s.trim().to_string()).collect();
-        if campos.len() >= 2 && !campos[1].is_empty() {
+        if campos.len() >= 2
+            && !campos[0].is_empty()
+            && !campos[1].is_empty()
+            && !campos[1].contains(char::is_whitespace)
+            && campos.get(2).is_none_or(|version| !version.is_empty())
+        {
             v.push(campos);
         }
     }
@@ -152,11 +160,22 @@ pub fn atualizar_estado() {
             at.push(Atualizacao { nome: c[0].clone(), id: c[1].clone(), versao: c[2].clone(), disponivel: c[3].clone(), fonte: c.get(4).cloned().unwrap_or_default(), icone: String::new() });
         }
         let icones = icones_instalados();
+        let mut shortcuts = None;
         for u in at.iter_mut() {
             let n = u.nome.trim_end_matches('…').to_lowercase();
-            let icones: Vec<&(String, String)> = icones.iter().filter(|(_, ic)| !ic.is_empty()).collect();
-            if let Some((_, ic)) = icones.iter().find(|(d, _)| *d == n).or_else(|| icones.iter().find(|(d, _)| n.len() >= 4 && (d.starts_with(&n) || n.starts_with(d.as_str())))) {
+            if let Some((_, ic)) = icones.iter().find(|(name, icon)| name == &n && !icon.is_empty()) {
                 u.icone = ic.clone();
+            } else if let Some(icon) = shortcuts.get_or_insert_with(start_menu_shortcuts).get(&n) {
+                u.icone = icon.clone();
+            } else if n.len() >= 4 && !icones.iter().any(|(name, _)| name == &n) {
+                let mut related = icones.iter().filter(|(name, icon)| {
+                    !icon.is_empty() && (name.starts_with(&n) || n.starts_with(name.as_str()))
+                });
+                if let Some((_, icon)) = related.next() {
+                    if related.all(|(_, other)| other == icon) {
+                        u.icone = icon.clone();
+                    }
+                }
             }
         }
         let programas = icones.iter().map(|(d, _)| d.clone()).collect();
@@ -194,6 +213,58 @@ fn pacotes() -> HashSet<String> {
     v
 }
 
+fn registered_icon(display_icon: &str, location: &str, name: &str) -> Option<PathBuf> {
+    let display_path = display_icon
+        .rsplit_once(',')
+        .filter(|(_, index)| index.trim().parse::<i32>().is_ok())
+        .map_or(display_icon, |(path, _)| path);
+    let display_path = Path::new(display_path.trim().trim_matches('"'));
+    if display_path.is_absolute() && display_path.is_file() {
+        return Some(display_path.to_path_buf());
+    }
+    let location = Path::new(location.trim().trim_matches('"'));
+    if !location.is_absolute() {
+        return None;
+    }
+    let app_icon = location.join("app.ico");
+    if app_icon.is_file() {
+        return Some(app_icon);
+    }
+    let file = Path::new(name).file_name()?;
+    if file != name {
+        return None;
+    }
+    let exe = location.join(format!("{name}.exe"));
+    exe.is_file().then_some(exe)
+}
+
+fn start_menu_shortcuts() -> HashMap<String, String> {
+    let roots = [FOLDERID_Programs, FOLDERID_CommonPrograms].into_iter().filter_map(|folder| unsafe {
+        let path = SHGetKnownFolderPath(&folder, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let dir = PathBuf::from(comum::from_pcwstr(PCWSTR(path.0)));
+        CoTaskMemFree(Some(path.0.cast()));
+        Some((dir, 0))
+    });
+    let mut entries: VecDeque<_> = roots.collect();
+    let mut shortcuts = HashMap::new();
+    while let Some((dir, depth)) = entries.pop_front() {
+        let Ok(contents) = std::fs::read_dir(dir) else { continue };
+        for entry in contents.flatten() {
+            let Ok(kind) = entry.file_type() else { continue };
+            let path = entry.path();
+            if kind.is_dir() && depth < 4 {
+                entries.push_back((path, depth + 1));
+            } else if kind.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+                if let Some(name) = path.file_stem() {
+                    shortcuts.entry(name.to_string_lossy().to_lowercase())
+                        .or_insert_with(|| path.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    shortcuts
+}
+
 /// (nome em minúsculas, ícone) dos programas em Programas e Recursos (HKLM 64/32 bits e HKCU)
 fn icones_instalados() -> Vec<(String, String)> {
     use comum::windows::Win32::System::Registry::*;
@@ -225,24 +296,59 @@ fn icones_instalados() -> Vec<(String, String)> {
                     }
                 };
                 let dn = ler("DisplayName");
-                let mut ic = ler("DisplayIcon");
                 if dn.is_empty() {
                     continue;
                 }
-                // "C:\x\app.exe,0" ou "\"C:\x\app.exe\"": só o caminho
-                if let Some(k) = ic.rfind(',') {
-                    if ic[k + 1..].trim().parse::<i32>().is_ok() {
-                        ic.truncate(k);
-                    }
-                }
-                let ic = ic.trim().trim_matches('"').to_string();
-                let ic = if !ic.is_empty() && std::path::Path::new(&ic).exists() { ic } else { String::new() };
+                let ic = registered_icon(&ler("DisplayIcon"), &ler("InstallLocation"), &dn)
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 v.push((dn.to_lowercase(), ic));
             }
             let _ = RegCloseKey(h);
         }
     }
     v
+}
+
+#[cfg(test)]
+mod update_list_tests {
+    use super::{registered_icon, tabela};
+
+    #[test]
+    fn update_table_keeps_discord_and_rejects_winget_footer_after_short_columns() {
+        let output = concat!(
+            "Name    Id              Version  Available Source\r\n",
+            "-------------------------------------------------\r\n",
+            "Discord Discord.Discord 1.0.9273 1.0.9274  winget\r\n",
+            "1 upgrade available.\r\n",
+            "1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.\r\n",
+        );
+        let rows = tabela(output);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0], ["Discord", "Discord.Discord", "1.0.9273", "1.0.9274", "winget"]);
+    }
+
+    #[test]
+    fn installed_app_icon_is_discovered_when_display_icon_is_missing() {
+        let location = std::env::temp_dir().join(format!("wacos-appstore-icon-test-{}", std::process::id()));
+        std::fs::create_dir(&location).unwrap();
+        let explicit = location.join("explicit, app.ico");
+        let app_icon = location.join("app.ico");
+        let exe = location.join("Fixture.exe");
+        for file in [&explicit, &app_icon, &exe] {
+            std::fs::File::create(file).unwrap();
+        }
+        let directory = location.to_str().unwrap();
+        let spec = format!("\"{}\",0", explicit.display());
+        assert_eq!(registered_icon(&spec, directory, "Fixture"), Some(explicit.clone()));
+        assert_eq!(registered_icon("", directory, "Fixture"), Some(app_icon.clone()));
+        std::fs::remove_file(&app_icon).unwrap();
+        assert_eq!(registered_icon("", directory, "Fixture"), Some(exe.clone()));
+        assert_eq!(registered_icon("", directory, "Another app"), None);
+        std::fs::remove_file(explicit).unwrap();
+        std::fs::remove_file(exe).unwrap();
+        std::fs::remove_dir(location).unwrap();
+    }
 }
 
 // ---- a fila de operações (uma por vez)
