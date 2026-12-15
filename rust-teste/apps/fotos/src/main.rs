@@ -52,7 +52,14 @@ struct Thumb {
 struct Cell {
     idx: usize,
     r: RectF,
+    /// Anos e Meses do Golden Gate: 0 foto, 1 cartão do ano, 2 cartão do mês (idx é a foto de capa)
+    card: u8,
+    year: i32,
+    ym: i32,
+    count: usize,
 }
+/// Prefixo do pedido de miniatura grande (capa dos cartões de Anos e Meses)
+const BIG: &str = "\u{1}";
 
 #[derive(Default)]
 struct Editor {
@@ -96,6 +103,9 @@ struct App {
     px: i32,
     search: String,
     show_mode: i32,
+    /// ao entrar em Meses ou em Todas as Fotos por um cartão: (ano, ano*12+mês ou -1) a mostrar no topo
+    jump: Option<(i32, i32)>,
+    drill_t: u64,
     fill_sq: bool,
     newest: bool,
     cells: Vec<Cell>,
@@ -236,13 +246,17 @@ fn thumb_worker(q: Arc<(Mutex<VecDeque<String>>, Condvar)>, h: usize, px: i32) {
             }
             g.pop_back().unwrap()
         };
-        let mut img = if is_vid(&ext(&p)) {
+        let (file, px) = match p.strip_prefix(BIG) {
+            Some(f) => (f.to_string(), px * 5 / 2),
+            None => (p.clone(), px),
+        };
+        let mut img = if is_vid(&ext(&file)) {
             // vídeo sem miniatura do Shell: tenta um quadro pelo Media Foundation antes de cair no ícone
-            shell_thumbnail(&p, px, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY)
-                .or_else(|| quadro_video(&p, px))
-                .or_else(|| shell_thumbnail(&p, px, SIIGBF_RESIZETOFIT))
+            shell_thumbnail(&file, px, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY)
+                .or_else(|| quadro_video(&file, px))
+                .or_else(|| shell_thumbnail(&file, px, SIIGBF_RESIZETOFIT))
         } else {
-            shell_thumbnail(&p, px, SIIGBF_RESIZETOFIT)
+            shell_thumbnail(&file, px, SIIGBF_RESIZETOFIT)
         };
         if let Some((_, _, d)) = &mut img {
             if !d.iter().skip(3).step_by(4).any(|&a| a != 0) {
@@ -419,6 +433,21 @@ fn st_local(t: u64) -> SYSTEMTIME {
     }
     st
 }
+/// Ordem para escolher a capa de um ano ou mês: foto da câmera do iPhone (HEIC), depois JPEG, depois o resto
+/// (capturas, PNG, vídeos); entre iguais a mais recente
+fn capa(i: &ItemF) -> (u8, u64) {
+    let x = ext(&i.path);
+    let nivel = if i.video || i.shot {
+        0
+    } else if matches!(x.as_str(), "heic" | "heif") {
+        2
+    } else if matches!(x.as_str(), "jpg" | "jpeg") {
+        1
+    } else {
+        0
+    };
+    (nivel, i.time)
+}
 fn layout() {
     let a = a();
     a.cells.clear();
@@ -427,35 +456,77 @@ fn layout() {
     let gg = bar() > 0.0;
     let m = if gg { 17.0 } else { 16.0 };
     let wd = sz.width - a.sb - 2.0 * m;
-    let cols = (((wd + a.gap) / (a.cell + a.gap)) as i32).max(1);
-    let cw = (wd - (cols - 1) as f32 * a.gap) / cols as f32;
+    let mut marks: Vec<(i32, i32, f32)> = Vec::new();
     let mut y = if gg { 6.0 } else { 8.0 };
-    let (mut col, mut last_key) = (0, -1);
-    for (k, &i) in a.shown.iter().enumerate() {
-        let st = st_local(a.all[i].time);
-        let years = gg && a.show_mode == 0;
-        let key = if years { st.wYear as i32 } else { st.wYear as i32 * 12 + st.wMonth as i32 };
-        if key != last_key && (!gg || a.show_mode < 2) {
-            if col > 0 {
-                y += cw + a.gap;
-                col = 0;
+    if gg && a.show_mode < 2 {
+        // como no Fotos do Mac: um cartão por ano (ou por mês) com a foto mais recente como capa
+        let years = a.show_mode == 0;
+        let mut groups: Vec<(i32, i32, usize, usize)> = Vec::new(); // (ano, ano*12+mês, capa, quantidade)
+        for (k, &i) in a.shown.iter().enumerate() {
+            let st = st_local(a.all[i].time);
+            let (yr, ym) = (st.wYear as i32, st.wYear as i32 * 12 + st.wMonth as i32 - 1);
+            let key = if years { yr } else { ym };
+            match groups.last_mut() {
+                Some(g) if (if years { g.0 } else { g.1 }) == key => {
+                    g.3 += 1;
+                    if capa(&a.all[i]) > capa(&a.all[a.shown[g.2]]) {
+                        g.2 = k;
+                    }
+                }
+                _ => groups.push((yr, ym, k, 1)),
             }
-            last_key = key;
-            a.heads.push((if years { st.wYear.to_string() } else { idioma::date(&st, idioma::D_MONTH_YEAR) }, y));
-            y += HEADH;
         }
-        let x = a.sb + m + col as f32 * (cw + a.gap);
-        a.cells.push(Cell { idx: k, r: rf(x, a.tb + y, x + cw, a.tb + y + cw) });
-        col += 1;
-        if col >= cols {
-            col = 0;
+        let (minw, aspect) = if years { (340.0, 0.75) } else { (440.0, 0.62) };
+        let gap = 14.0;
+        let cols = (((wd + gap) / (minw + gap)) as i32).max(1);
+        let cw = (wd - (cols - 1) as f32 * gap) / cols as f32;
+        let ch = cw * aspect;
+        for (n, g) in groups.iter().enumerate() {
+            let (col, row) = (n as i32 % cols, n as i32 / cols);
+            let x = a.sb + m + col as f32 * (cw + gap);
+            let yy = y + row as f32 * (ch + gap);
+            marks.push((g.0, g.1, yy));
+            a.cells.push(Cell { idx: g.2, r: rf(x, a.tb + yy, x + cw, a.tb + yy + ch), card: if years { 1 } else { 2 }, year: g.0, ym: g.1, count: g.3 });
+        }
+        let rows = (groups.len() as i32 + cols - 1) / cols;
+        y += rows as f32 * (ch + gap);
+    } else {
+        let cols = (((wd + a.gap) / (a.cell + a.gap)) as i32).max(1);
+        let cw = (wd - (cols - 1) as f32 * a.gap) / cols as f32;
+        let (mut col, mut last_key) = (0, -1);
+        for (k, &i) in a.shown.iter().enumerate() {
+            let st = st_local(a.all[i].time);
+            let ym = st.wYear as i32 * 12 + st.wMonth as i32 - 1;
+            if ym != last_key {
+                if col > 0 {
+                    y += cw + a.gap;
+                    col = 0;
+                }
+                last_key = ym;
+                marks.push((st.wYear as i32, ym, y));
+                if !gg {
+                    a.heads.push((idioma::date(&st, idioma::D_MONTH_YEAR), y));
+                    y += HEADH;
+                }
+            }
+            let x = a.sb + m + col as f32 * (cw + a.gap);
+            a.cells.push(Cell { idx: k, r: rf(x, a.tb + y, x + cw, a.tb + y + cw), card: 0, year: 0, ym: 0, count: 0 });
+            col += 1;
+            if col >= cols {
+                col = 0;
+                y += cw + a.gap;
+            }
+        }
+        if col > 0 {
             y += cw + a.gap;
         }
     }
-    if col > 0 {
-        y += cw + a.gap;
-    }
     a.total = y + if gg { 70.0 } else { 20.0 };
+    if let Some((yr, ym)) = a.jump.take() {
+        if let Some(mk) = marks.iter().find(|mk| mk.0 == yr && (ym < 0 || mk.1 == ym)) {
+            a.scroll = (mk.2 - if gg { 6.0 } else { 8.0 }).max(0.0);
+        }
+    }
 }
 fn sel_path() -> String {
     let a = a();
@@ -470,10 +541,8 @@ fn glyph(g: &str, r: RectF, c: Cor) {
 }
 
 /// o quadrado de uma foto; devolve o retângulo da imagem
-fn draw_cell(r: RectF, idx: usize, golden: bool, dark: bool, now: u64) -> RectF {
-    let path = a().all[a().shown[idx]].path.clone();
-    let video = a().all[a().shown[idx]].video;
-    let t = a().thumbs.entry(path.clone()).or_default();
+fn thumb_bmp(key: &str, now: u64) -> Option<ID2D1Bitmap> {
+    let t = a().thumbs.entry(key.to_string()).or_default();
     t.used = now;
     if t.bmp.is_none() {
         if let Some((tw, th, px)) = t.px.take() {
@@ -482,9 +551,46 @@ fn draw_cell(r: RectF, idx: usize, golden: bool, dark: bool, now: u64) -> RectF 
     }
     if t.bmp.is_none() && !t.asked {
         t.asked = true;
-        ask_thumb(&path);
+        ask_thumb(key);
     }
-    let bmp = t.bmp.clone();
+    t.bmp.clone()
+}
+/// Cartão de Anos/Meses: capa preenchendo o cartão, faixa escura em cima e o título por cima, como no Mac
+fn draw_card(c: &Cell, r: RectF, dark: bool, now: u64) {
+    let path = a().all[a().shown[c.idx]].path.clone();
+    let bmp = thumb_bmp(&format!("{BIG}{path}"), now).or_else(|| a().thumbs.get(&path).and_then(|t| t.bmp.clone()));
+    unsafe {
+        let rtt = app2d::rt();
+        match &bmp {
+            Some(b) => {
+                let bs = b.GetSize();
+                let (rw, rh) = (r.right - r.left, r.bottom - r.top);
+                let k = (rw / bs.width).max(rh / bs.height);
+                let (wd, hh) = (bs.width * k, bs.height * k);
+                let (x0, y0) = ((r.left + r.right - wd) / 2.0, (r.top + r.bottom - hh) / 2.0);
+                let bp = D2D1_BITMAP_BRUSH_PROPERTIES { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR };
+                if let Ok(bb) = rtt.CreateBitmapBrush(b, Some(&bp), None) {
+                    bb.SetTransform(&mat::mul(&mat::scale(k, k, 0.0, 0.0), &mat::trans(x0, y0)));
+                    rtt.FillRoundedRectangle(&rr(r, 12.0, 12.0), &bb);
+                }
+            }
+            None => fill(r, if dark { rgb(48, 48, 50, 1.0) } else { rgb(225, 225, 228, 1.0) }, 12.0),
+        }
+        let sh = rf(r.left, r.top, r.right, r.top + (r.bottom - r.top) * 0.45);
+        if let Some(g) = comum::util::linear(&rtt.cast().unwrap(), &[(0.0, rgb(0, 0, 0, 0.55)), (1.0, rgb(0, 0, 0, 0.0))], pt(0.0, sh.top), pt(0.0, sh.bottom)) {
+            rtt.FillRoundedRectangle(&rr(sh, 12.0, 12.0), &g);
+        }
+    }
+    let white = rgb(255, 255, 255, 1.0);
+    let title = if c.card == 1 { c.year.to_string() } else { format!("{} {}", idioma::month_name(c.ym % 12 + 1, false), c.year) };
+    text(&title, tf("card"), rf(r.left + 18.0, r.top + 12.0, r.right - 18.0, r.top + 48.0), white);
+    let n = cf!(tr("%d Fotos"), c.count as i32);
+    text(&n, tf("cardsub"), rf(r.left + 19.0, r.top + 46.0, r.right - 18.0, r.top + 64.0), rgb(255, 255, 255, 0.85));
+}
+fn draw_cell(r: RectF, idx: usize, golden: bool, dark: bool, now: u64) -> RectF {
+    let path = a().all[a().shown[idx]].path.clone();
+    let video = a().all[a().shown[idx]].video;
+    let bmp = thumb_bmp(&path, now);
     let mut ir = r;
     unsafe {
         let rtt = app2d::rt();
@@ -559,6 +665,10 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         let r = rf(c.r.left, c.r.top - a().scroll, c.r.right, c.r.bottom - a().scroll);
         last_bottom = last_bottom.max(r.bottom);
         if r.bottom < tb - 200.0 || r.top > sz.height + 200.0 {
+            continue;
+        }
+        if c.card > 0 {
+            draw_card(&c, r, dark, now);
             continue;
         }
         let ir = draw_cell(r, c.idx, true, dark, now);
@@ -1482,6 +1592,20 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     }
                     return LRESULT(0);
                 }
+                if let Some(card) = a().cells.iter().find(|c| c.card > 0 && in_rect(&c.r, x, y + a().scroll)).copied() {
+                    if m == WM_LBUTTONDOWN {
+                        // Anos -> Meses daquele ano; Meses -> Todas as Fotos naquele mês
+                        a().jump = Some(if card.card == 1 { (card.year, -1) } else { (card.year, card.ym) });
+                        a().show_mode = card.card as i32;
+                        a().sel = -1;
+                        a().drill_t = GetTickCount64();
+                        invalidate();
+                    }
+                    return LRESULT(0);
+                }
+                if m == WM_LBUTTONDBLCLK && GetTickCount64().saturating_sub(a().drill_t) < 700 {
+                    return LRESULT(0);
+                }
                 let c = hit_cell(x, y);
                 a().sel = c;
                 invalidate();
@@ -1601,6 +1725,8 @@ fn main() {
         ("sec", f(11.0, sb_, L, None)),
         ("seg", f(13.0, n, C, None)),
         ("footb", f(12.0, b, C, None)),
+        ("card", f(26.0, b, L, None)),
+        ("cardsub", f(13.0, sb_, L, None)),
     ] {
         t.insert(k, v);
     }
