@@ -729,6 +729,13 @@ fn profile_device_key(
     None
 }
 
+fn is_icc_profile(profile: &str) -> bool {
+    std::path::Path::new(profile)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("icc") || ext.eq_ignore_ascii_case("icm"))
+}
+
 fn profile_file_name(profile: &str) -> &str {
     std::path::Path::new(profile).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(profile)
 }
@@ -803,6 +810,7 @@ pub fn color_profiles() -> Page {
             names.extend(installed_color_profiles(scope));
         }
     }
+    names.retain(|name| is_icc_profile(name));
     names.sort_by_key(|name| profile_file_name(name).to_lowercase());
     names.dedup_by(|a, b| profile_file_name(a).eq_ignore_ascii_case(profile_file_name(b)));
 
@@ -939,6 +947,15 @@ pub fn graficos() -> Page {
 #[cfg(test)]
 mod arrangement_tests {
     use super::*;
+
+    #[test]
+    fn color_picker_limits_choices_to_icc_profiles() {
+        assert!(is_icc_profile("sRGB.icm"));
+        assert!(is_icc_profile("Monitor.ICC"));
+        assert!(!is_icc_profile("D65.camp"));
+        assert!(!is_icc_profile("Graphics.gmmp"));
+        assert!(!is_icc_profile("wsRGB.cdmp"));
+    }
 
     fn screen(id: u32, x: i32, y: i32, width: u32, height: u32) -> DisplaySource {
         DisplaySource {
