@@ -117,11 +117,42 @@ pub fn tabela(t: &str) -> Vec<Vec<String>> {
             col += larg(c);
         }
         let campos: Vec<String> = campos.into_iter().map(|s| s.trim().to_string()).collect();
-        if campos.len() >= 2 && !campos[1].is_empty() {
+        if campos.len() >= 2 && !campos[1].is_empty() && !campos[1].contains(char::is_whitespace) && !campos[0].is_empty() && campos.get(2).is_none_or(|v| !v.is_empty()) {
             v.push(campos);
         }
     }
     v
+}
+
+#[cfg(test)]
+mod testes {
+    use super::tabela;
+
+    #[test]
+    fn ignora_rodape_do_upgrade() {
+        let t = "Name            Id                Version Available Source\n\
+                 ---------------------------------------------------------\n\
+                 Google Chrome   Google.Chrome     143.0   144.0     winget\n\
+                 Zalo            VNG.ZaloPC        26.8    26.12     winget\n\
+                 2 upgrades available.\n\
+                 3 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.\n";
+        let v = tabela(t);
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0][1], "Google.Chrome");
+        assert_eq!(v[1][1], "VNG.ZaloPC");
+    }
+
+    #[test]
+    fn ignora_rodape_depois_de_linha_vazia() {
+        let t = "Name    Id          Version Available Source\n\
+                 -------------------------------------------\n\
+                 Git     Git.Git     2.50    2.51      winget\n\
+                 \n\
+                 1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.\n";
+        let v = tabela(t);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0][1], "Git.Git");
+    }
 }
 
 /// apps da Store instalados (ids) e as atualizações; manda Resposta::Estado
