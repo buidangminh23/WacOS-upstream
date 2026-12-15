@@ -2,43 +2,6 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $env:PSModulePath = Join-Path $PSHOME 'Modules'
 
-$regularClassifications = @(
-    'e6cf1350-c01b-414d-a61f-263d14d133b4'
-    'e0789628-ce08-4437-be74-2495b842f43b'
-    '0fa1201d-4330-4fa8-8ae9-b877473b6441'
-    '28bc880e-0592-4cbf-8f95-c79b17911d5f'
-    'cd5ffd1e-e932-4e3a-bf74-18bf0b1bbd83'
-)
-
-function Test-UnattendedUpdate ($update, [int]$depth = 0) {
-    if ($depth -gt 32 -or $update.InstallationBehavior.CanRequestUserInput -ne $false) {
-        return $false
-    }
-    foreach ($child in $update.BundledUpdates) {
-        if ($child.EulaAccepted -ne $true -or !(Test-UnattendedUpdate $child ($depth + 1))) {
-            return $false
-        }
-    }
-    return $true
-}
-
-function Test-RegularUpdate ($update) {
-    $classifications = @($update.Categories | Where-Object Type -eq 'UpdateClassification' | ForEach-Object CategoryID)
-    if (!$classifications.Count -or @($classifications | Where-Object { $_ -notin $regularClassifications }).Count) {
-        return $false
-    }
-    return (Test-UnattendedUpdate $update)
-}
-
-function Get-LicenseDigest ([string]$text) {
-    $hash = [Security.Cryptography.SHA256]::Create()
-    try {
-        return ([BitConverter]::ToString($hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)))).Replace('-', '').ToLowerInvariant()
-    } finally {
-        $hash.Dispose()
-    }
-}
-
 function Get-ExceptionCodes ($failure) {
     for ($problem = $failure.Exception; $problem; $problem = $problem.InnerException) {
         '{0:X8}' -f [int]$problem.HResult
@@ -58,31 +21,8 @@ function New-OrchestratorManager {
     }
 }
 
-function Test-UpdatePaused {
-    $accessPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
-    if (Test-Path -LiteralPath $accessPolicy) {
-        $access = Get-ItemProperty -LiteralPath $accessPolicy
-        if ($access.DisableWindowsUpdateAccess -eq 1 -or $access.SetDisableUXWUAccess -eq 1) {
-            return $true
-        }
-    }
-    $policy = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UpdatePolicy\Settings'
-    if ((Test-Path -LiteralPath $policy) -and (Get-ItemProperty -LiteralPath $policy).PausedQualityStatus -eq 1) {
-        return $true
-    }
-    $ux = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
-    if (Test-Path -LiteralPath $ux) {
-        $expires = [DateTimeOffset]::MinValue
-        $value = (Get-ItemProperty -LiteralPath $ux).PauseUpdatesExpiryTime
-        if ([DateTimeOffset]::TryParse([string]$value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$expires)) {
-            return $expires -gt [DateTimeOffset]::UtcNow
-        }
-    }
-    return $false
-}
-
-function Get-PreflightCode ($installer, $systemInfo, $manager) {
-    if (Test-UpdatePaused) {
+function Get-PreflightCode ($installer, $systemInfo, $manager, [string]$kind) {
+    if ((Test-UpdatePaused) -or (Get-BlockedUpdateKinds)[$kind]) {
         return 19
     }
     $pending = $systemInfo.RebootRequired
@@ -110,8 +50,8 @@ function Get-PreflightCode ($installer, $systemInfo, $manager) {
     return 0
 }
 
-function Find-SelectedUpdate ($searcher, [guid]$id, [int]$version, $systemInfo) {
-    $found = $searcher.Search("UpdateID='$($id.ToString('D'))' and RevisionNumber=$version and IsInstalled=0 and IsHidden=0 and Type='Software' and BrowseOnly=0")
+function Find-SelectedUpdate ($searcher, [guid]$id, [int]$version, $systemInfo, [string]$kind) {
+    $found = $searcher.Search("UpdateID='$($id.ToString('D'))' and RevisionNumber=$version and IsInstalled=0 and IsHidden=0 and $(Get-ManualUpdateFilter $kind)")
     if ($found.ResultCode -ne 2) {
         $codes = @($found.Warnings | ForEach-Object { Convert-ResultCode $_.HResult })
         $code = Get-OperationCode $codes $systemInfo
@@ -130,7 +70,11 @@ function Find-SelectedUpdate ($searcher, [guid]$id, [int]$version, $systemInfo) 
     if ($update.Identity.UpdateID -ne $id.ToString('D') -or $update.Identity.RevisionNumber -ne $version) {
         exit 10
     }
-    if (!(Test-RegularUpdate $update)) {
+    $blocked = Get-BlockedUpdateKinds
+    if ($blocked[$kind]) {
+        exit 19
+    }
+    if ((Get-ManualUpdateKind $update $blocked) -cne $kind) {
         exit 13
     }
     return $update
@@ -171,7 +115,7 @@ $selectedId = [guid]::Empty
 $selectedRevision = 0
 if (![guid]::TryParseExact([string]$updateId, 'D', [ref]$selectedId) -or $selectedId -eq [guid]::Empty -or
     ![int]::TryParse([string]$revision, [ref]$selectedRevision) -or $selectedRevision -le 0 -or
-    $acceptLicense -isnot [bool]) {
+    $acceptLicense -isnot [bool] -or $updateKind -cnotin 'software', 'optional', 'driver') {
     exit 13
 }
 
@@ -195,7 +139,7 @@ try {
     $systemInfo = New-Object -ComObject Microsoft.Update.SystemInfo
     $installer = $session.CreateUpdateInstaller()
     $manager = New-OrchestratorManager
-    $preflight = Get-PreflightCode $installer $systemInfo $manager
+    $preflight = Get-PreflightCode $installer $systemInfo $manager $updateKind
     if ($preflight) {
         exit $preflight
     }
@@ -203,8 +147,8 @@ try {
     $searcher = $session.CreateUpdateSearcher()
     $searcher.CanAutomaticallyUpgradeService = $false
     $searcher.Online = $true
-    $update = Find-SelectedUpdate $searcher $selectedId $selectedRevision $systemInfo
-    $preflight = Get-PreflightCode $installer $systemInfo $manager
+    $update = Find-SelectedUpdate $searcher $selectedId $selectedRevision $systemInfo $updateKind
+    $preflight = Get-PreflightCode $installer $systemInfo $manager $updateKind
     if ($preflight) {
         exit $preflight
     }
@@ -241,7 +185,7 @@ try {
 
     $stage = 15
     $searcher.Online = $false
-    $update = Find-SelectedUpdate $searcher $selectedId $selectedRevision $systemInfo
+    $update = Find-SelectedUpdate $searcher $selectedId $selectedRevision $systemInfo $updateKind
     if ($update.EulaAccepted -ne $true) {
         exit 14
     }
@@ -252,7 +196,7 @@ try {
     [void]$collection.Add($update)
     $installer.Updates = $collection
     $installer.AllowSourcePrompts = $false
-    $preflight = Get-PreflightCode $installer $systemInfo $manager
+    $preflight = Get-PreflightCode $installer $systemInfo $manager $updateKind
     if ($preflight) {
         exit $preflight
     }

@@ -29,6 +29,7 @@ fn inicio() -> Page {
 pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
     let apps = Pagina("Aplicativos", crate::w_apps::pagina);
     let wu = Pagina("Windows Update", crate::w_update::pagina);
+    let optional_updates = Pagina(crate::w_update::OPTIONAL_TITLE, crate::w_update::optional_page);
     let hora = Pagina("Data e Hora", crate::w_hora::data_hora);
     let idioma = Pagina("Idioma e Região", crate::w_hora::idioma_regiao);
     let proxy = Pagina("Proxies", crate::w_rede::proxies);
@@ -50,6 +51,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("instalados", "geral", Instalados),
         ("windowsupdate", "geral", wu),
         ("instalacao-manual", "geral", Pagina("Baixar e instalar", crate::w_update::manual_page)),
+        ("atualizacoesopcionais", "geral", optional_updates),
         ("datahora", "geral", hora),
         ("idiomaregiao", "geral", idioma),
         ("proxies", "rede", proxy),
@@ -196,6 +198,7 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:cortana", "spotlight", Nada),
         // Windows Update
         ("ms-settings:windowsupdate", "geral", wu),
+        ("ms-settings:windowsupdate-optionalupdates", "geral", optional_updates),
         ("ms-settings:windowsupdate-history", "geral", HistoricoWU),
         ("ms-settings:windowsinsider", "geral", wu),
         ("ms-settings:delivery-optimization", "geral", wu),
@@ -289,7 +292,7 @@ pub fn is_native_settings_uri(uri: &str) -> bool {
             | "ms-settings:privacy" | "ms-settings:privacy-location"
             | "ms-settings:privacy-webcam" | "ms-settings:privacy-microphone"
             | "ms-settings:privacy-notifications" | "ms-settings:deviceencryption" | "ms-settings:windowsdefender"
-            | "ms-settings:windowsupdate" | "ms-settings:windowsupdate-history"
+            | "ms-settings:windowsupdate" | "ms-settings:windowsupdate-history" | "ms-settings:windowsupdate-optionalupdates"
     )
 }
 
@@ -305,6 +308,7 @@ mod native_routing_tests {
         assert!(is_native_settings_uri("ms-settings:easeofaccess-audio"));
         assert!(is_native_settings_uri("ms-settings:optionalfeatures"));
         assert!(is_native_settings_uri("ms-settings:windowsdefender"));
+        assert!(is_native_settings_uri("ms-settings:windowsupdate-optionalupdates"));
         assert!(!windows_settings_uri("https://example.org/ms-settings:display"));
         assert!(!is_native_settings_uri("ms-settings:display-something-else"));
         assert!(!is_native_settings_uri("ms-settings:windowsupdate-restartoptions"));

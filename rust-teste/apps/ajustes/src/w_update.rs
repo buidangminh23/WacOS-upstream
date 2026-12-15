@@ -12,6 +12,7 @@ use crate::w_comum as wc;
 
 mod manual;
 mod orchestrator;
+pub use manual::OPTIONAL_TITLE;
 use orchestrator::{ScanResult, Update};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -121,7 +122,7 @@ fn fallback_scan() -> ScanResult {
 }
 
 fn procura() {
-    if crate::modo_foto() || manual::running() {
+    if crate::modo_foto() || manual::running() || manual::scanning() {
         return;
     }
     let mut current = E.lock().unwrap_or_else(|error| error.into_inner());
@@ -198,6 +199,10 @@ pub fn manual_page() -> Page {
     manual::page()
 }
 
+pub fn optional_page() -> Page {
+    manual::optional_page()
+}
+
 pub fn pagina() -> Page {
     let mut p = Page::default();
     let e = est();
@@ -210,9 +215,10 @@ pub fn pagina() -> Page {
         le();
     }
     let installing = manual::running();
+    let scanning = manual::scanning();
     let status = if installing {
         tr("Baixando e instalando a atualização…")
-    } else if e.procurando || e.orchestrator_scanning {
+    } else if scanning || e.procurando || e.orchestrator_scanning {
         tr("Procurando atualizações…")
     } else if e.reiniciar {
         tr("Reinicie o computador para terminar de instalar as atualizações.")
@@ -235,7 +241,7 @@ pub fn pagina() -> Page {
     p.groups.push(plain(hero(0xE895, C_GRAY, "Windows Update", "")));
     let mut topo = vec![button(&status, if e.procurando { "Procurando…" } else { "Verificar Agora" }, procura, &busca)];
     topo[0].literal_value = true;
-    topo[0].enabled = !installing && !e.procurando;
+    topo[0].enabled = !installing && !scanning && !e.procurando;
     topo.push(button("Atualizar estado", "Atualizar", le, ""));
     if let Some(updates) = &e.pendentes {
         for update in updates {
@@ -249,6 +255,7 @@ pub fn pagina() -> Page {
         }
     }
     topo.push(button("Baixar e instalar", "Selecionar", manual::open, ""));
+    topo.push(link(OPTIONAL_TITLE, manual::open_optional, 0xE896, C_BLUE));
     if e.reiniciar {
         topo.push(wc::so_windows("Reiniciar agora", "ms-settings:windowsupdate-restartoptions", "Escolha quando reiniciar"));
     }
@@ -264,7 +271,7 @@ pub fn pagina() -> Page {
     let n = e.historico.len();
     p.groups.push(g0(vec![
         link_v("Histórico de Atualizações", || crate::paginas::push_page("Histórico de Atualizações", historico), 0xE81C, C_GRAY, move || if n > 0 { n.to_string() } else { String::new() }),
-        wc::so_windows("Opções Avançadas", "ms-settings:windowsupdate-options", "Horário ativo, atualizações opcionais, outros produtos da Microsoft e entrega"),
+        wc::so_windows("Opções Avançadas", "ms-settings:windowsupdate-options", ""),
         wc::so_windows("Programa Windows Insider", "ms-settings:windowsinsider", ""),
     ]));
     if !e.ultima_instalacao.is_empty() {
