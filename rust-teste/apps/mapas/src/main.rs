@@ -17,6 +17,7 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::System::Com::*;
+use comum::windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::Shell::{SHCreateStreamOnFileEx, SetWindowSubclass};
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
@@ -27,6 +28,8 @@ use webview2_com::*;
 const URL: &str = "https://maps.apple.com/";
 const URL_FOTO: &str = "https://maps.apple.com/?center=37.7955,-122.4130&span=0.06,0.08";
 const WM_FOTO: u32 = WM_APP + 90;
+/// dwData do WM_COPYDATA com um endereço do --url de um segundo Mapas ("MAPS")
+const COPIA_URL: usize = 0x4D41_5053;
 const PAGINA: &str = include_str!("pagina.js");
 
 #[derive(Default)]
@@ -495,6 +498,17 @@ fn paint() {
 extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
+            WM_COPYDATA => {
+                let cd = &*(l.0 as *const COPYDATASTRUCT);
+                if cd.dwData == COPIA_URL && !cd.lpData.is_null() {
+                    let u = String::from_utf16_lossy(std::slice::from_raw_parts(cd.lpData as *const u16, cd.cbData as usize / 2));
+                    if let (true, Some(w)) = (mesmo_site(&u), a().web.clone()) {
+                        let uw = wz(&u);
+                        let _ = w.Navigate(pc(&uw));
+                    }
+                }
+                return LRESULT(1);
+            }
             WM_PAINT => return wm_paint(h, paint),
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => {
@@ -585,6 +599,12 @@ fn main() {
                     let _ = ShowWindow(h, SW_RESTORE);
                 }
                 let _ = SetForegroundWindow(h);
+                // --url (ex.: "Abrir no Mapas" do Fotos): o Mapas que já está aberto vai para o endereço
+                if let Some(u) = arg_valor("--url").filter(|u| mesmo_site(u)) {
+                    let w: Vec<u16> = u.encode_utf16().collect();
+                    let cd = COPYDATASTRUCT { dwData: COPIA_URL, cbData: (w.len() * 2) as u32, lpData: w.as_ptr() as *mut _ };
+                    SendMessageW(h, WM_COPYDATA, WPARAM(0), LPARAM(&cd as *const _ as isize));
+                }
             }
             return;
         }
