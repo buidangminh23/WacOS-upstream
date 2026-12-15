@@ -1439,6 +1439,7 @@
 { L"Meses", L"Tháng" },
 { L"Todas as Fotos", L"Tất cả ảnh" },
 { L"%d Fotos", L"%d ảnh" },
+{ L"1 Foto", L"1 ảnh" },
 { L"%d Vídeos", L"%d video" },
 { L"%d Fotos, %d Vídeos", L"%d ảnh, %d video" },
 { L"Buscar em Álbuns", L"Tìm trong Album" },

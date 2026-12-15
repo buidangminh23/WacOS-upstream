@@ -1426,6 +1426,7 @@
 { L"Meses", L"Aylar" },
 { L"Todas as Fotos", L"Tüm Fotoğraflar" },
 { L"%d Fotos", L"%d Fotoğraf" },
+{ L"1 Foto", L"1 Fotoğraf" },
 { L"%d Vídeos", L"%d Video" },
 { L"%d Fotos, %d Vídeos", L"%d Fotoğraf, %d Video" },
 { L"Buscar em Álbuns", L"Albümlerde Bul" },

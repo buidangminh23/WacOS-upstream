@@ -1426,6 +1426,7 @@
 { L"Meses", L"Месяцы" },
 { L"Todas as Fotos", L"Все фото" },
 { L"%d Fotos", L"Фото: %d" },
+{ L"1 Foto", L"Фото: 1" },
 { L"%d Vídeos", L"Видео: %d" },
 { L"%d Fotos, %d Vídeos", L"Фото: %d, видео: %d" },
 { L"Buscar em Álbuns", L"Поиск в альбомах" },

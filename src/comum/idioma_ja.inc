@@ -1426,6 +1426,7 @@
 { L"Meses", L"月別" },
 { L"Todas as Fotos", L"すべての写真" },
 { L"%d Fotos", L"%d枚の写真" },
+{ L"1 Foto", L"1枚の写真" },
 { L"%d Vídeos", L"%d本のビデオ" },
 { L"%d Fotos, %d Vídeos", L"%d枚の写真、%d本のビデオ" },
 { L"Buscar em Álbuns", L"アルバム内を検索" },

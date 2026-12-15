@@ -1426,6 +1426,7 @@
 { L"Meses", L"Mesi" },
 { L"Todas as Fotos", L"Tutte le foto" },
 { L"%d Fotos", L"%d foto" },
+{ L"1 Foto", L"1 foto" },
 { L"%d Vídeos", L"%d video" },
 { L"%d Fotos, %d Vídeos", L"%d foto, %d video" },
 { L"Buscar em Álbuns", L"Cerca negli album" },
