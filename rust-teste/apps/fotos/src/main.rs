@@ -1673,6 +1673,51 @@ fn zoom(f: f32) {
     a().cell = (a().cell * f).clamp(60.0, 420.0);
     invalidate();
 }
+/// Fotos a mandar no próximo pedido do painel Compartilhar do Windows
+static PARTILHA: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static PARTILHA_REG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Compartilhar, como no Mac: abre o painel de compartilhar do Windows (Nearby Sharing, e-mail, Zalo, Teams…) com a
+/// foto escolhida (o verbo "windows.modernshare" do Shell não funciona com fotos .heic sem app associado)
+fn compartilhar() {
+    use comum::windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
+    use comum::windows::Foundation::{Collections::IIterable, TypedEventHandler};
+    use comum::windows::Storage::{IStorageItem, StorageFile};
+    let p = sel_path();
+    if p.is_empty() {
+        return;
+    }
+    *PARTILHA.lock().unwrap() = vec![p];
+    unsafe {
+        let Ok(interop) = factory::<DataTransferManager, IDataTransferManagerInterop>() else { return };
+        if !PARTILHA_REG.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let Ok(dtm) = interop.GetForWindow::<_, DataTransferManager>(wnd()) else {
+                PARTILHA_REG.store(false, std::sync::atomic::Ordering::SeqCst);
+                return;
+            };
+            let h = TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(|_, args| {
+                let Some(args) = args.as_ref() else { return Ok(()) };
+                let data = args.Request()?.Data()?;
+                let paths = PARTILHA.lock().unwrap().clone();
+                let mut itens: Vec<Option<IStorageItem>> = Vec::new();
+                for p in &paths {
+                    let f = StorageFile::GetFileFromPathAsync(&HSTRING::from(p.as_str()))?.get()?;
+                    itens.push(Some(f.cast()?));
+                }
+                let titulo = paths.first().and_then(|p| p.rsplit(['\\', '/']).next()).unwrap_or("").to_string();
+                data.Properties()?.SetTitle(&HSTRING::from(titulo))?;
+                let it: IIterable<IStorageItem> = itens.try_into()?;
+                data.SetStorageItemsReadOnly(&it)?;
+                Ok(())
+            });
+            if dtm.DataRequested(&h).is_err() {
+                PARTILHA_REG.store(false, std::sync::atomic::Ordering::SeqCst);
+                return;
+            }
+        }
+        let _ = interop.ShowShareUIForWindow(wnd());
+    }
+}
 fn verb(v: &str) {
     let p = sel_path();
     if p.is_empty() {
@@ -1766,7 +1811,7 @@ fn click_golden(h: HWND, m: u32, x: f32, y: f32) -> bool {
             3 => zoom(1.0 / 1.2),
             4 => zoom(1.2),
             5 => toggle_fav(),
-            6 => verb("windows.modernshare"),
+            6 => compartilhar(),
             7 => verb("properties"),
             8 => edit_open(&sel_path()),
             10 => {
@@ -1986,6 +2031,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     append_menu(mm, MF_STRING, 1, &tr("Abrir"));
                     append_menu(mm, MF_STRING, 2, &if fav { tr("Remover dos Favoritos") } else { tr("Favoritar") });
                     append_menu(mm, MF_STRING, 5, &tr("Copiar"));
+                    append_menu(mm, MF_STRING, 7, &tr("Compartilhar…"));
                     // Adicionar ao Álbum: os álbuns e Novo Álbum…
                     let nomes = albuns::nomes();
                     if let Ok(sm) = CreatePopupMenu() {
@@ -2013,6 +2059,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         3 => mostrar_no_finder(),
                         4 => trash(),
                         5 => copiar(),
+                        7 => compartilhar(),
                         6 => {
                             if let Some(n) = &album {
                                 albuns::remover(n, &sel_path());
