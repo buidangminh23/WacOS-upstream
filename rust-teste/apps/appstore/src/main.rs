@@ -36,6 +36,11 @@ use winget::Acao;
 const CLASSE: &str = "AppStoreJanela";
 /// a página de um produto pedida por outra instância (ms-windows-store:... ou --tela)
 const COPIA_TELA: usize = 0x4150_5354;
+const UPDATE_STATE_MESSAGE: &str = "WacOSAppStoreUpdateState";
+const RESUME_PAGE_PROPERTY: PCWSTR = w!("WacOSAppStoreResumePage");
+const UPDATE_CLOSE: usize = 1;
+const UPDATE_IDLE: LRESULT = LRESULT(1);
+const UPDATE_BUSY: LRESULT = LRESULT(2);
 
 #[derive(Clone, Copy)]
 enum SidebarIcon {
@@ -177,6 +182,26 @@ fn hit(k: K, arg: &str, r: RectF) {
 }
 fn tela() -> Tela {
     a().tela.clone().unwrap_or(Tela::Aba(0))
+}
+fn resume_page(page: &Tela) -> Option<usize> {
+    match page {
+        Tela::Aba(index) if *index < ABAS.len() => Some(index + 1),
+        Tela::Conta => Some(9),
+        Tela::Categoria(index) if *index < CATEGORIAS.len() => Some(index + 10),
+        _ => None,
+    }
+}
+fn publish_resume_page() {
+    if app2d::modo_foto() {
+        return;
+    }
+    let state = a();
+    let page = state.tela.as_ref().and_then(resume_page)
+        .or_else(|| state.voltar.iter().rev().find_map(|(page, _)| resume_page(page)))
+        .unwrap_or(1);
+    unsafe {
+        let _ = SetPropW(wnd(), RESUME_PAGE_PROPERTY, HANDLE(page as *mut _));
+    }
 }
 fn quente(k: K, arg: &str) -> bool {
     a().hover.as_ref().map(|(hk, ha)| *hk == k && ha == arg).unwrap_or(false)
@@ -1416,6 +1441,7 @@ fn ir(t: Tela) {
         a().voltar.push((atual, sc_));
     }
     a().tela = Some(t.clone());
+    publish_resume_page();
     a().scroll = 0.0;
     a().cap_ini = 0;
     a().desc_aberta = false;
@@ -1427,6 +1453,7 @@ fn ir(t: Tela) {
 fn voltar() {
     if let Some((t, s)) = a().voltar.pop() {
         a().tela = Some(t);
+        publish_resume_page();
         a().scroll = s;
         a().cap_ini = 0;
         a().desc_aberta = false;
@@ -1708,6 +1735,15 @@ fn ir_para(t: Tela) {
 
 extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
+        if m >= 0xC000 && m == reg_msg(UPDATE_STATE_MESSAGE) && !app2d::modo_foto() {
+            if winget::changes_pending() {
+                return UPDATE_BUSY;
+            }
+            if w_.0 == UPDATE_CLOSE && DestroyWindow(h).is_err() {
+                return LRESULT(0);
+            }
+            return UPDATE_IDLE;
+        }
         match m {
             WM_PAINT => return wm_paint(h, paint),
             WM_ERASEBKGND => return LRESULT(1),
@@ -1927,6 +1963,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             WM_DESTROY => {
+                let _ = RemovePropW(h, RESUME_PAGE_PROPERTY);
                 PostQuitMessage(0);
                 return LRESULT(0);
             }
@@ -1984,11 +2021,15 @@ fn teste_anota(r: &winget::Resposta) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    let update_minimized = args.iter().any(|arg| arg == "--update-minimized");
     // o primeiro argumento que não é opção: um link ms-windows-store: ou "produto:ID"...
     // (o que vem depois de uma opção "--x" é o valor dela, não um link)
     let arg = (1..args.len()).find(|&i| !args[i].starts_with("--") && !args[i - 1].starts_with("--")).map(|i| args[i].clone()).or_else(|| arg_valor("--tela")).unwrap_or_default();
     if !app2d::modo_foto() {
         if let Some(outra) = find_window(CLASSE) {
+            if update_minimized {
+                return;
+            }
             unsafe {
                 if !arg.is_empty() {
                     let t = wz(&arg);
@@ -2077,6 +2118,7 @@ fn main() {
     menu_global();
     let inicial = if arg.is_empty() { Tela::Aba(0) } else { tela_de(&arg).unwrap_or(Tela::Aba(0)) };
     a().tela = Some(Tela::Aba(0));
+    publish_resume_page();
     ir_para(inicial);
     if !a().estado_lendo {
         ler_estado();
@@ -2084,6 +2126,6 @@ fn main() {
     teste_acao();
     // modo foto: a busca e as listas vêm da rede; a foto espera sair o "Carregando…" e as imagens pedidas (até 15 s)
     app2d::foto_aguardar(|| a().carregando || a().imgs.values().any(|i| i.px.is_none() && i.bmp.is_none()));
-    show(h, SW_SHOWNORMAL);
+    show(h, if update_minimized { SW_SHOWMINNOACTIVE } else { SW_SHOWNORMAL });
     std::process::exit(run());
 }

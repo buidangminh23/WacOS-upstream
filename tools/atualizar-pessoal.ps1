@@ -95,23 +95,42 @@ if ($daUpstream.Count) {
     catch { Anota "could not push the merge to $ramo ($($_.Exception.Message)); installing anyway" }
 }
 
-$backup = Join-Path $instalacao ("bin.bak-{0:yyyyMMdd-HHmm}" -f (Get-Date))
-robocopy (Join-Path $instalacao 'bin') $backup /E /NFL /NDL /NJH /NJS /NP | Out-Null
-Get-ChildItem $instalacao -Directory -Filter 'bin.bak-*' | Sort-Object Name -Descending | Select-Object -Skip 2 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-
-Anota 'installing (WacOS closes and opens again)...'
-$etapa = Join-Path (Split-Path $registro) 'instalar-etapa.ps1'
-$instalador = Join-Path $dist 'instalar.ps1'
-$shellExe = Join-Path $instalacao 'bin\WacOSShell.exe'
-@"
-`$ErrorActionPreference = 'Continue'
-Get-Process WacOSShell, WacOSSetup -ErrorAction SilentlyContinue | Stop-Process -Force
-for (`$i = 0; `$i -lt 20 -and (Get-Process WacOSShell -ErrorAction SilentlyContinue); `$i++) { Start-Sleep -Milliseconds 500 }
-try { & '$instalador' -Atualizar -Silencioso } catch { Add-Content -Encoding utf8 '$registro' "installer: `$(`$_.Exception.Message)" }
-if (-not (Get-Process WacOSShell -ErrorAction SilentlyContinue)) { try { Start-ScheduledTask -TaskName WacOS } catch { Start-Process '$shellExe' } }
-"@ | Set-Content -Encoding utf8 $etapa
-$proc = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$etapa`"" }
+Anota 'applying and verifying the local package...'
+$setup = Join-Path $dist 'WacOSSetup.exe'
+if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { Erro 'the local package is missing WacOSSetup.exe' }
+$expectedVersion = Get-Content -LiteralPath (Join-Path $dist 'bin\versao.txt') -TotalCount 1
+$result = Join-Path $env:TEMP ('wacos-update-result-' + [guid]::NewGuid().ToString('N'))
+$installArgs = @($setup, $dist, $result, $registro) | ForEach-Object { "'" + $_.Replace("'", "''") + "'" }
+$installStep = '$setup, $directory, $result, $log = ' + ($installArgs -join ', ') + "`n" + @'
+$ErrorActionPreference = 'Stop'
+$code = 1
+try {
+    $installer = Start-Process -FilePath $setup -ArgumentList '--apply-local-update' -WorkingDirectory $directory -WindowStyle Hidden -PassThru
+    $installer.WaitForExit()
+    $code = $installer.ExitCode
+} catch {
+    Add-Content -LiteralPath $log -Encoding utf8 ("installer: " + $_.Exception.Message)
+} finally {
+    [IO.File]::WriteAllText("$result.tmp", [string]$code)
+    [IO.File]::Move("$result.tmp", $result)
+}
+exit $code
+'@
+$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($installStep))
+$powershell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$proc = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine = ('"{0}" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {1}' -f $powershell, $encoded)
+    CurrentDirectory = $dist
+}
 if ($proc.ReturnValue -ne 0) { Erro "could not start the install step (Win32_Process.Create $($proc.ReturnValue))" }
-for ($i = 0; $i -lt 600 -and (Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
-$v = @(Get-Content $vf)
-Fim "Done: WacOS $($v[0]) installed with your changes."
+$deadline = [DateTime]::UtcNow.AddMinutes(15)
+while (!(Test-Path -LiteralPath $result) -and (Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue) -and [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 500
+}
+if (!(Test-Path -LiteralPath $result)) { Erro 'the installer did not report a result in time; see instalacao.log for progress' }
+$exitCode = Get-Content -LiteralPath $result -Raw
+Remove-Item -LiteralPath $result -Force -ErrorAction SilentlyContinue
+if ($exitCode -ne '0') { Erro "the installer returned $exitCode; see instalacao.log for details" }
+$installedVersion = Get-Content -LiteralPath $vf -TotalCount 1
+if (!$expectedVersion -or $installedVersion -ne $expectedVersion) { Erro 'the installed version did not match the verified local package' }
+Fim "Done: WacOS $installedVersion installed with your changes."

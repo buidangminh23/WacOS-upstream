@@ -249,6 +249,7 @@ static FILA: Mutex<VecDeque<Op>> = Mutex::new(VecDeque::new());
 static VEZ: Mutex<()> = Mutex::new(());
 static CV: Condvar = Condvar::new();
 static INICIADA: std::sync::Once = std::sync::Once::new();
+static PENDING_CHANGES: AtomicUsize = AtomicUsize::new(0);
 
 pub fn pedir(id: &str, fonte: &str, acao: Acao) {
     INICIADA.call_once(|| {
@@ -261,10 +262,17 @@ pub fn pedir(id: &str, fonte: &str, acao: Acao) {
                 q.pop_front().unwrap()
             };
             rodar(op);
+            PENDING_CHANGES.fetch_sub(1, Ordering::AcqRel);
         });
     });
-    FILA.lock().unwrap().push_back(Op { id: id.into(), fonte: fonte.into(), acao });
+    let mut queue = FILA.lock().unwrap();
+    queue.push_back(Op { id: id.into(), fonte: fonte.into(), acao });
+    PENDING_CHANGES.fetch_add(1, Ordering::AcqRel);
+    drop(queue);
     CV.notify_one();
+}
+pub fn changes_pending() -> bool {
+    PENDING_CHANGES.load(Ordering::Acquire) != 0
 }
 /// ids na fila (esperando a vez)
 pub fn na_fila() -> Vec<String> {

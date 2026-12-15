@@ -189,14 +189,16 @@ fn pids(exe: &str) -> Vec<u32> {
 }
 /// o processo é desta edição (a do Rust)? Um WacOS do C++ aberto ao lado nunca é fechado por este instalador
 fn desta_instalacao_pid(pid: u32) -> bool {
-    use comum::windows::Win32::System::Threading::{QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    process_image(pid).is_some_and(|path| comum::edicao::desta_instalacao(&path))
+}
+fn process_image(pid: u32) -> Option<String> {
     unsafe {
-        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) else { return false };
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid).ok()?;
         let mut b = [0u16; 1024];
         let mut n = b.len() as u32;
         let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_ok();
         let _ = CloseHandle(h);
-        ok && comum::edicao::desta_instalacao(&String::from_utf16_lossy(&b[..n as usize]))
+        ok.then(|| String::from_utf16_lossy(&b[..n as usize]))
     }
 }
 fn running(exe: &str) -> bool {
@@ -682,21 +684,22 @@ fn copy_one(from: &str, to: &str) -> bool {
     del_file(&tmp);
     false
 }
-fn copy_trees_filtered(trees: &[(String, String)], excluded: &[String], p0: f32, p1: f32) -> i32 {
+fn copy_trees_filtered(trees: &[(String, String)], excluded: &[String], update: bool, p0: f32, p1: f32) -> i32 {
     let mut files = Vec::new();
     for (s, d) in trees {
         let mut f = Vec::new();
         list_files(s, "", &mut f);
         for r in f {
             let dst = format!("{d}\\{r}");
-            if !is_excluded_bin_path(&dst, excluded) {
+            let version_marker = update && leaf(d).eq_ignore_ascii_case("bin") && r.eq_ignore_ascii_case("versao.txt");
+            if !version_marker && !is_excluded_bin_path(&dst, excluded) {
                 files.push((format!("{s}\\{r}"), dst));
             }
         }
     }
     let mut fails = 0;
     for (i, (a_, b)) in files.iter().enumerate() {
-        if !copy_one(a_, b) {
+        if !(update && same_file(a_, b)) && !copy_one(a_, b) {
             fails += 1;
         }
         if i % 8 == 0 {
@@ -708,7 +711,7 @@ fn copy_trees_filtered(trees: &[(String, String)], excluded: &[String], p0: f32,
     fails
 }
 fn copy_trees(trees: &[(String, String)], p0: f32, p1: f32) -> i32 {
-    copy_trees_filtered(trees, &[], p0, p1)
+    copy_trees_filtered(trees, &[], false, p0, p1)
 }
 fn update_file_pairs(src: &str, dest: &str, excluded: &[String]) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
@@ -746,6 +749,7 @@ fn update_file_pairs(src: &str, dest: &str, excluded: &[String]) -> Vec<(String,
         }
     }
     let mut seen = Vec::new();
+    pairs.reverse();
     pairs.retain(|(_, to)| {
         let key = to.to_lowercase();
         if seen.contains(&key) {
@@ -755,6 +759,7 @@ fn update_file_pairs(src: &str, dest: &str, excluded: &[String]) -> Vec<(String,
             true
         }
     });
+    pairs.reverse();
     pairs
 }
 struct UpdateBackup {
@@ -785,7 +790,6 @@ impl UpdateBackup {
     fn rollback(self) -> std::result::Result<(), String> {
         let backup_dir = self.dir.clone();
         let mut ok = true;
-        let stamp = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() };
         for (path, backup) in self.files.iter().rev() {
             if let Some(backup) = backup {
                 if same_file(backup, path) {
@@ -797,14 +801,7 @@ impl UpdateBackup {
                         let _ = SetFileAttributesW(pc(&z), FILE_ATTRIBUTE_NORMAL);
                     }
                 }
-                let tmp = format!("{}\\.wacos-rollback-{stamp}.tmp", parent(path));
-                if std::fs::copy(backup, &tmp).is_err() {
-                    ok = false;
-                    continue;
-                }
-                let (from, to) = (wz(&tmp), wz(path));
-                if unsafe { MoveFileExW(pc(&from), pc(&to), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED).is_err() } {
-                    del_file(&tmp);
+                if !copy_one(backup, path) || !same_file(backup, path) {
                     ok = false;
                 }
             } else if exists(path) {
@@ -1016,7 +1013,7 @@ fn do_install(update: bool) {
 }
 fn do_install_impl(update: bool, defer_done: bool) -> bool {
     set_prog(0.02);
-    if !close_everything() {
+    if !update && !close_everything() {
         if !defer_done {
             done(false);
         }
@@ -1037,7 +1034,7 @@ fn do_install_impl(update: bool, defer_done: bool) -> bool {
         if is_dir(&format!("{src}\\cursor-leopard\\Leopard")) {
             trees.push((format!("{src}\\cursor-leopard\\Leopard"), format!("{dest}\\cursor\\Leopard")));
         }
-        let mut fails = copy_trees_filtered(&trees, &excluded, 0.05, 0.7);
+        let mut fails = copy_trees_filtered(&trees, &excluded, update, 0.05, 0.7);
         // o próprio instalador vai junto (Aplicativos instalados chama ele para desinstalar)
         if exists(&format!("{src}\\WacOSSetup.exe")) {
             if !copy_one(&format!("{src}\\WacOSSetup.exe"), &format!("{dest}\\WacOSSetup.exe")) {
@@ -1058,6 +1055,13 @@ fn do_install_impl(update: bool, defer_done: bool) -> bool {
         let host32 = format!("{dest}\\bin\\WacOSWindow32Host.exe");
         if exists(&host32) && !del_file(&host32) && exists(&host32) {
             fails += 1;
+        }
+        if update && fails == 0 {
+            let from = format!("{src}\\bin\\versao.txt");
+            let to = format!("{dest}\\bin\\versao.txt");
+            if !same_file(&from, &to) && !copy_one(&from, &to) {
+                fails += 1;
+            }
         }
         anota(&format!("copiado: bin, icones, sons, tools{}", if fails > 0 { format!(" ({fails} arquivo(s) não copiados)") } else { String::new() }));
         if fails > 0 {
@@ -1864,7 +1868,7 @@ fn package_matches(published: &str, actual: &str) -> bool {
 }
 #[cfg(test)]
 mod tests {
-    use super::{app_required, format_modo_txt, is_excluded_bin_path, package_matches, parse_modo_excluded_exes, select_release_zip, AppInfo, Mode, APP_LIST};
+    use super::{app_required, format_modo_txt, is_excluded_bin_path, package_matches, parse_modo_excluded_exes, select_release_zip, store_update_args, AppInfo, Mode, UpdateBackup, APP_LIST};
     const GOOD: &str = "debe85f48db809eaf93ae180e251699262a856ecc9ac49dda41976708137bd3b";
     const ORIG: &str = "https://github.com/renzyxreal/WacOS/releases/download/";
     #[test]
@@ -1953,6 +1957,36 @@ mod tests {
         let apps_only = format_modo_txt(Mode::Apps, false, &apps);
         assert!(parse_modo_excluded_exes(&apps_only).is_empty());
     }
+
+    #[test]
+    fn store_update_args_preserve_valid_pages_and_minimized_windows() {
+        assert!(store_update_args(0, false).is_empty());
+        assert_eq!(store_update_args(8, true), ["--tela", "aba:7", "--update-minimized"]);
+        assert_eq!(store_update_args(9, false), ["--tela", "conta"]);
+        assert_eq!(store_update_args(10, false), ["--tela", "categoria:0"]);
+        assert_eq!(store_update_args(29, false), ["--tela", "categoria:19"]);
+        assert!(store_update_args(30, false).is_empty());
+    }
+
+    #[test]
+    fn update_rollback_restores_existing_file_and_removes_new_file() {
+        let dir = std::env::temp_dir().join(format!("wacos-setup-rollback-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let existing = dir.join("store.fixture");
+        let added = dir.join("window.fixture");
+        std::fs::write(&existing, b"original").unwrap();
+        let snapshot = UpdateBackup::create(&[
+            existing.to_string_lossy().into_owned(),
+            added.to_string_lossy().into_owned(),
+        ]).unwrap();
+        std::fs::write(&existing, b"replaced").unwrap();
+        std::fs::write(&added, b"new").unwrap();
+        snapshot.rollback().unwrap();
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+        assert!(!added.exists());
+        std::fs::remove_file(existing).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 }
 fn split_url(u: &str) -> (String, String) {
     let hs = u.find("://").map(|x| x + 3).unwrap_or(0);
@@ -1969,36 +2003,257 @@ fn valid_extraction(root: &str) -> bool {
     let exes: Vec<_> = files.iter().filter(|f| ext_of(f) == ".exe").collect();
     !exes.is_empty() && exes.iter().all(|f| std::fs::metadata(format!("{root}\\bin\\{f}")).map(|m| m.len() > 0).unwrap_or(false))
 }
-fn wait_running(exe: &str, ms: u32) -> bool {
-    let mut waited = 0;
-    while waited < ms {
-        if running(exe) {
+struct ApplyUpdateLock(HANDLE);
+impl ApplyUpdateLock {
+    fn acquire() -> Option<Self> {
+        unsafe {
+            let lock = CreateMutexW(None, false, w!("Local\\WacOSApplyPackageUpdate")).ok()?;
+            match WaitForSingleObject(lock, 0) {
+                WAIT_OBJECT_0 | WAIT_ABANDONED => Some(Self(lock)),
+                _ => {
+                    let _ = CloseHandle(lock);
+                    None
+                }
+            }
+        }
+    }
+}
+impl Drop for ApplyUpdateLock {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+const UPDATE_WAIT_MS: u32 = 15000;
+const STORE_EXE: &str = "WacOSAppStore.exe";
+const STORE_CLASS: &str = "AppStoreJanela";
+const SHELL_CLASS: &str = "ShellMensagens";
+
+#[derive(Clone, Copy)]
+struct UpdateWindow {
+    handle: HWND,
+    pid: u32,
+}
+impl UpdateWindow {
+    fn matches_pid(self) -> bool {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(self.handle, Some(&mut pid)) };
+        pid == self.pid
+    }
+
+    fn post(self, message: u32, param: WPARAM) -> bool {
+        self.matches_pid() && unsafe { PostMessageW(self.handle, message, param, LPARAM(0)).is_ok() }
+    }
+
+    fn send(self, message: u32, param: WPARAM) -> Option<usize> {
+        let mut result = 0;
+        (self.matches_pid() && unsafe {
+            SendMessageTimeoutW(self.handle, message, param, LPARAM(0), SMTO_ABORTIFHUNG, 2000, Some(&mut result)).0 != 0
+        }).then_some(result)
+    }
+}
+
+fn installed_process(pid: u32, exe: &str) -> bool {
+    use comum::windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let (mut own_session, mut session) = (0, 0);
+    unsafe {
+        if ProcessIdToSessionId(GetCurrentProcessId(), &mut own_session).is_err()
+            || ProcessIdToSessionId(pid, &mut session).is_err()
+            || session != own_session
+        {
+            return false;
+        }
+    }
+    process_image(pid).is_some_and(|path| path.eq_ignore_ascii_case(exe))
+}
+
+fn find_update_window(class: &str, exe: &str) -> Option<UpdateWindow> {
+    let class_name = wz(class);
+    let mut handle = HWND::default();
+    loop {
+        handle = unsafe { FindWindowExW(None, handle, pc(&class_name), None).ok()? };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(handle, Some(&mut pid)) };
+        if installed_process(pid, exe) {
+            return Some(UpdateWindow { handle, pid });
+        }
+    }
+}
+
+fn wait_for_update(check: impl Fn() -> bool, timeout_ms: u32) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.into());
+    loop {
+        if check() {
             return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-        waited += 250;
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    running(exe)
 }
-fn relaunch_checked(exe: &str) -> bool {
-    if !exists(exe) {
+
+fn wait_process_exit(pid: u32, timeout_ms: u32) -> bool {
+    unsafe {
+        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, FALSE, pid) {
+            let result = WaitForSingleObject(process, timeout_ms);
+            let _ = CloseHandle(process);
+            result == WAIT_OBJECT_0
+        } else {
+            process_image(pid).is_none()
+        }
+    }
+}
+
+fn has_store_winget(parent_pid: u32) -> bool {
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return true };
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = Process32FirstW(snapshot, &mut entry).is_ok();
+        while found {
+            if entry.th32ParentProcessID == parent_pid && from_w(&entry.szExeFile).eq_ignore_ascii_case("winget.exe") {
+                let _ = CloseHandle(snapshot);
+                return true;
+            }
+            found = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+        false
+    }
+}
+
+fn store_update_args(page: isize, minimized: bool) -> Vec<String> {
+    let route = match page {
+        1..=8 => Some(format!("aba:{}", page - 1)),
+        9 => Some(String::from("conta")),
+        10..=29 => Some(format!("categoria:{}", page - 10)),
+        _ => None,
+    };
+    let mut args = Vec::new();
+    if let Some(route) = route {
+        args.extend([String::from("--tela"), route]);
+    }
+    if minimized {
+        args.push(String::from("--update-minimized"));
+    }
+    args
+}
+
+fn close_store_for_update(exe: &str) -> Result<Option<Vec<String>>> {
+    let Some(store) = find_update_window(STORE_CLASS, exe) else {
+        if pids(STORE_EXE).into_iter().any(|pid| installed_process(pid, exe)) {
+            return Err(Error::from_hresult(HRESULT::from_win32(ERROR_BUSY.0)));
+        }
+        return Ok(None);
+    };
+    let args = unsafe {
+        let page = GetPropW(store.handle, w!("WacOSAppStoreResumePage")).0 as isize;
+        store_update_args(page, IsIconic(store.handle).as_bool())
+    };
+    let message = reg_msg("WacOSAppStoreUpdateState");
+    let closed = match store.send(message, WPARAM(1)) {
+        Some(1) => true,
+        Some(0) if !has_store_winget(store.pid) => store.post(WM_CLOSE, WPARAM(0)),
+        _ => false,
+    };
+    if !closed || !wait_process_exit(store.pid, UPDATE_WAIT_MS) {
+        return Err(Error::from_hresult(HRESULT::from_win32(ERROR_BUSY.0)));
+    }
+    Ok(Some(args))
+}
+
+fn launch_update_process(exe: &str, args: &[String]) -> bool {
+    std::process::Command::new(exe).args(args).current_dir(parent(exe)).spawn().is_ok()
+}
+
+fn update_window_ready(class: &str, exe: &str, previous: Option<u32>) -> bool {
+    wait_for_update(|| find_update_window(class, exe).is_some_and(|window| {
+        Some(window.pid) != previous && window.send(WM_NULL, WPARAM(0)).is_some()
+    }), UPDATE_WAIT_MS)
+}
+
+fn updated_shell_ready(shell: &str, previous: Option<u32>) -> bool {
+    wait_for_update(|| find_update_window(SHELL_CLASS, shell).is_some_and(|window| {
+        Some(window.pid) != previous
+            && find_update_window("ShellDock", shell).is_some_and(|dock| dock.pid == window.pid)
+            && find_update_window("ShellBarraDeMenus", shell).is_some_and(|bar| bar.pid == window.pid)
+            && window.send(WM_NULL, WPARAM(0)).is_some()
+    }), UPDATE_WAIT_MS)
+}
+
+fn restart_updated_shell(shell: &str, previous: UpdateWindow) -> bool {
+    if previous.post(reg_msg("ShellReiniciar"), WPARAM(0)) && updated_shell_ready(shell, Some(previous.pid)) {
+        return true;
+    }
+    if previous.matches_pid() && !previous.post(WM_HOTKEY, WPARAM(1)) {
         return false;
     }
-    launch(exe, "");
-    wait_running(leaf(exe).as_str(), 20000)
+    if !wait_process_exit(previous.pid, UPDATE_WAIT_MS) {
+        return false;
+    }
+    if find_update_window(SHELL_CLASS, shell).is_none() && !launch_update_process(shell, &[]) {
+        return false;
+    }
+    updated_shell_ready(shell, Some(previous.pid))
 }
-fn stop_after_failed_relaunch(exe: &str) -> bool {
-    let name = leaf(exe);
-    let ids = pids(&name);
-    request_close_pids(&ids);
-    wait_gone(&name, 5000)
+
+fn update_bar_pids(bars: &str) -> Vec<u32> {
+    pids("WacOSTitleBars.exe").into_iter().filter(|pid| installed_process(*pid, bars)).collect()
 }
+
+fn restart_update_bars(bars: &str) -> bool {
+    let running_here = || !update_bar_pids(bars).is_empty();
+    (running_here() || launch_update_process(bars, &[])) && wait_for_update(running_here, UPDATE_WAIT_MS)
+}
+
+fn stop_update_bars(bars: &str, active: Vec<u32>) -> bool {
+    if active.is_empty() {
+        return true;
+    }
+    let _ = run_wait(bars, "--sair", UPDATE_WAIT_MS, true);
+    active.into_iter().all(|pid| wait_process_exit(pid, UPDATE_WAIT_MS))
+}
+
+fn resume_update_store(store: &str, args: &Option<Vec<String>>) -> bool {
+    let Some(args) = args else { return true };
+    (find_update_window(STORE_CLASS, store).is_some() || launch_update_process(store, args))
+        && update_window_ready(STORE_CLASS, store, None)
+}
+
+fn restore_update_processes(shell: &str, start_shell: bool, bars: &str, start_bars: bool, store: &str, args: &Option<Vec<String>>) {
+    if start_shell && !((find_update_window(SHELL_CLASS, shell).is_some() || launch_update_process(shell, &[]))
+        && updated_shell_ready(shell, None))
+    {
+        anota("update recovery: Shell did not reopen");
+    }
+    if start_bars && !restart_update_bars(bars) {
+        anota("update recovery: Title Bars did not reopen");
+    }
+    if !resume_update_store(store, args) {
+        anota("update recovery: App Store did not reopen");
+    }
+}
+
 fn apply_update(root: &str) -> bool {
+    let Some(_lock) = ApplyUpdateLock::acquire() else {
+        fail(&t("Já há uma atualização do WacOS em andamento.", "A WacOS update is already running."));
+        return false;
+    };
     if !valid_extraction(root) {
         fail(&t("A pasta bin do pacote está incompleta ou inválida. A instalação atual não foi alterada.", "The package's bin folder is incomplete or invalid. The current installation was not changed."));
         return false;
     }
     let dest = p().dest.clone();
+    if root.eq_ignore_ascii_case(&dest) {
+        fail(&t("Use um pacote separado para atualizar o WacOS.", "Use a separate WacOS package to update."));
+        return false;
+    }
+    let shell = format!("{dest}\\bin\\WacOSShell.exe");
+    let bars = format!("{dest}\\bin\\WacOSTitleBars.exe");
+    let store = format!("{dest}\\bin\\{STORE_EXE}");
     let excluded = parse_modo_excluded_exes(&read_text(&format!("{dest}\\modo.txt")));
     let pairs = update_file_pairs(root, &dest, &excluded);
     let mut targets: Vec<String> = pairs.iter().map(|(_, to)| to.clone()).collect();
@@ -2015,42 +2270,72 @@ fn apply_update(root: &str) -> bool {
             return false;
         }
     };
-    let restart_shell = running("WacOSShell.exe");
-    let restart_bars = running("WacOSTitleBars.exe");
+    let previous_shell = find_update_window(SHELL_CLASS, &shell);
+    if previous_shell.is_some_and(|window| window.send(WM_NULL, WPARAM(0)).is_none()) {
+        let _ = backups.commit();
+        fail(&t("O WacOS não está respondendo. Tente novamente quando voltar a responder.", "WacOS is not responding. Try again when it is responsive."));
+        return false;
+    }
+    let previous_bars = update_bar_pids(&bars);
+    let store_replaced = pairs.iter().any(|(_, to)| to.eq_ignore_ascii_case(&store));
+    let store_args = if store_replaced {
+        match close_store_for_update(&store) {
+            Ok(args) => args,
+            Err(_) => {
+                let _ = backups.commit();
+                fail(&t("A App Store está ocupada. Aguarde a operação terminar e tente novamente.", "App Store is busy. Let its operation finish and try again."));
+                return false;
+            }
+        }
+    } else {
+        None
+    };
+    let restart_bars = !previous_bars.is_empty();
+    if !stop_update_bars(&bars, previous_bars) {
+        let _ = backups.commit();
+        restore_update_processes(&shell, previous_shell.is_some(), &bars, restart_bars, &store, &store_args);
+        fail(&t("As barras de título ainda estão em uso.", "Title Bars is still running."));
+        return false;
+    }
     p().src = root.to_string();
-    if !do_install_impl(true, true) {
-        if let Err(dir) = backups.rollback() {
-            fail(&format!("{} {dir}", t("A atualização falhou e alguns arquivos não puderam ser restaurados automaticamente. Cópias de segurança em:", "The update failed and some files could not be restored automatically. Backups are in:")));
+    let mut try_bars = false;
+    let mut try_store = false;
+    let error = if !do_install_impl(true, true) {
+        Some(STATUS.lock().unwrap().1.clone())
+    } else if !verify_update_files(&pairs) || version_of(&dest) != version_of(root) {
+        Some(t("A conferência dos arquivos instalados falhou.", "Installed file verification failed."))
+    } else if previous_shell.is_some_and(|window| !restart_updated_shell(&shell, window)) {
+        Some(t("O WacOS não reiniciou após a atualização.", "WacOS did not restart after the update."))
+    } else {
+        try_bars = restart_bars;
+        if try_bars && !restart_update_bars(&bars) {
+            Some(t("As barras de título não reiniciaram após a atualização.", "Title Bars did not restart after the update."))
+        } else {
+            try_store = store_args.is_some();
+            if try_store && !resume_update_store(&store, &store_args) {
+                Some(t("A App Store não reabriu após a atualização.", "App Store did not reopen after the update."))
+            } else {
+                None
+            }
         }
-        return false;
-    }
-    if !verify_update_files(&pairs) || version_of(&dest) != version_of(root) {
+    };
+    if let Some(error) = error {
+        if try_store && close_store_for_update(&store).is_err() {
+            anota("update rollback: App Store could not be closed normally");
+        }
+        if try_bars && !stop_update_bars(&bars, update_bar_pids(&bars)) {
+            anota("update rollback: Title Bars could not be closed normally");
+        }
+        if let Some(window) = find_update_window(SHELL_CLASS, &shell) {
+            if previous_shell.is_some_and(|previous| previous.pid != window.pid) && window.post(WM_HOTKEY, WPARAM(1)) {
+                let _ = wait_process_exit(window.pid, UPDATE_WAIT_MS);
+            }
+        }
         match backups.rollback() {
-            Ok(()) => fail(&t("A conferência dos arquivos instalados falhou; os arquivos anteriores foram restaurados.", "Installed file verification failed; the previous files were restored.")),
-            Err(dir) => fail(&format!("{} {dir}", t("A conferência falhou e nem todos os arquivos anteriores puderam ser restaurados. Cópias de segurança em:", "Verification failed and not all previous files could be restored. Backups are in:"))),
+            Ok(()) => fail(&format!("{error} {}", t("Os arquivos anteriores foram restaurados.", "The previous files were restored."))),
+            Err(dir) => fail(&format!("{error} {} {dir}", t("Nem todos os arquivos anteriores puderam ser restaurados. Cópias de segurança em:", "Not all previous files could be restored. Backups are in:"))),
         }
-        return false;
-    }
-
-    let shell = format!("{dest}\\bin\\WacOSShell.exe");
-    if restart_shell && !relaunch_checked(&shell) {
-        let _ = stop_after_failed_relaunch(&shell);
-        match backups.rollback() {
-            Ok(()) => fail(&t("O WacOS não reiniciou após a atualização; os arquivos anteriores foram restaurados.", "WacOS did not restart after the update; the previous files were restored.")),
-            Err(dir) => fail(&format!("{} {dir}", t("O WacOS não reiniciou e nem todos os arquivos anteriores puderam ser restaurados. Cópias de segurança em:", "WacOS did not restart and not all previous files could be restored. Backups are in:"))),
-        }
-        return false;
-    }
-    let bars = format!("{dest}\\bin\\WacOSTitleBars.exe");
-    if restart_bars && !relaunch_checked(&bars) {
-        let _ = stop_after_failed_relaunch(&bars);
-        if restart_shell {
-            let _ = stop_after_failed_relaunch(&shell);
-        }
-        match backups.rollback() {
-            Ok(()) => fail(&t("As barras de título não reiniciaram após a atualização; os arquivos anteriores foram restaurados.", "Title Bars did not restart after the update; the previous files were restored.")),
-            Err(dir) => fail(&format!("{} {dir}", t("As barras de título não reiniciaram e nem todos os arquivos anteriores puderam ser restaurados. Cópias de segurança em:", "Title Bars did not restart and not all previous files could be restored. Backups are in:"))),
-        }
+        restore_update_processes(&shell, previous_shell.is_some(), &bars, restart_bars, &store, &store_args);
         return false;
     }
     if let Err(dir) = backups.commit() {
@@ -3211,6 +3496,7 @@ fn main() {
     }
     let want_uninst = args.contains("--desinstalar");
     let want_update = args.contains("--atualizar");
+    let apply_local = std::env::args().skip(1).any(|arg| arg == "--apply-local-update");
     let teste = args.contains("--foto") || args.contains("--diagnostico");
     // desinstalar rodando de dentro da pasta que vai ser apagada: uma cópia no TEMP faz o trabalho
     if want_uninst && me.to_lowercase().starts_with(&format!("{dest}\\").to_lowercase()) {
@@ -3258,6 +3544,20 @@ fn main() {
         ch: Choices { mode: Mode::Full, choose_apps: false, autostart: true, cursor: true, fonts: true, assoc: false, launch: true, del_settings: false, clean_cache: false },
         apps: APP_LIST.into_iter().map(|(exe, name)| AppInfo { exe, name, on: true }).collect(),
     });
+    if apply_local {
+        let ok = if from_pkg && installed {
+            apply_update(&me_dir)
+        } else {
+            fail(&t("Use o instalador do pacote para atualizar uma instalação existente.", "Run setup from the package to update an existing installation."));
+            false
+        };
+        if ok {
+            anota("Local package update verified and applied");
+        } else {
+            anota(&format!("Local package update failed: {}", STATUS.lock().unwrap().1));
+        }
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     if want_uninst {
         a().flow = Flow::Uninstall;
         a().page = Page::Uninst;
