@@ -33,16 +33,27 @@ const CLASSE: &str = "AppStoreJanela";
 /// a página de um produto pedida por outra instância (ms-windows-store:... ou --tela)
 const COPIA_TELA: usize = 0x4150_5354;
 
-// ---- abas da barra lateral (o símbolo do Segoe Fluent Icons; o SF Symbol quando existe em icones\simbolos)
-const ABAS: [(&str, &str, &str); 8] = [
-    ("Descobrir", "\u{E734}", ""),
-    ("Arcade", "\u{E7FC}", "gamecontroller.fill"),
-    ("Criar", "\u{E790}", ""),
-    ("Trabalhar", "\u{E724}", ""),
-    ("Jogar", "\u{E768}", ""),
-    ("Desenvolver", "\u{E943}", ""),
-    ("Categorias", "\u{F0E2}", "square.grid.2x2"),
-    ("Atualizações", "\u{E896}", "arrow.down.circle.fill"),
+#[derive(Clone, Copy)]
+enum SidebarIcon {
+    Star,
+    Controller,
+    Palette,
+    Briefcase,
+    Play,
+    Code,
+    Grid,
+    Download,
+}
+
+const ABAS: [(&str, SidebarIcon); 8] = [
+    ("Descobrir", SidebarIcon::Star),
+    ("Arcade", SidebarIcon::Controller),
+    ("Criar", SidebarIcon::Palette),
+    ("Trabalhar", SidebarIcon::Briefcase),
+    ("Jogar", SidebarIcon::Play),
+    ("Desenvolver", SidebarIcon::Code),
+    ("Categorias", SidebarIcon::Grid),
+    ("Atualizações", SidebarIcon::Download),
 ];
 
 /// uma prateleira: título, lista do catálogo, tipo, categoria
@@ -1047,6 +1058,83 @@ fn tela_produto(id: &str, x: f32, mut y: f32, larg: f32) -> f32 {
 }
 
 // ---- barra lateral e barra de cima
+fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
+    const STROKE: f32 = 1.5;
+
+    let point = |(x, y)| pt(center.x + x, center.y + y);
+    let rect = |left, top, right, bottom| rf(center.x + left, center.y + top, center.x + right, center.y + bottom);
+    match icon {
+        SidebarIcon::Star => polyline(
+            &[
+                (0.0, -7.5), (2.2, -2.6), (7.7, -2.3), (3.5, 1.3), (4.8, 6.7),
+                (0.0, 3.8), (-4.8, 6.7), (-3.5, 1.3), (-7.7, -2.3), (-2.2, -2.6),
+            ].map(point),
+            color, STROKE, true,
+        ),
+        SidebarIcon::Controller => {
+            polyline(
+                &[
+                    (-3.8, -4.5), (3.8, -4.5), (5.7, -3.7), (7.2, -1.4), (8.0, 2.4),
+                    (7.6, 4.6), (5.9, 5.2), (3.0, 2.8), (-3.0, 2.8), (-5.9, 5.2),
+                    (-7.6, 4.6), (-8.0, 2.4), (-7.2, -1.4), (-5.7, -3.7),
+                ].map(point),
+                color, STROKE, true,
+            );
+            strokes(
+                &[
+                    (point((-5.3, -0.8)), point((-1.7, -0.8))),
+                    (point((-3.5, -2.6)), point((-3.5, 1.0))),
+                ],
+                color, STROKE,
+            );
+            circle(point((3.0, 0.2)), 0.8, color, true, 0.0);
+            circle(point((5.0, -1.5)), 0.8, color, true, 0.0);
+        }
+        SidebarIcon::Palette => {
+            polyline(
+                &[
+                    (0.0, -7.2), (3.6, -6.8), (6.6, -4.7), (7.7, -1.9), (7.3, 0.2),
+                    (5.8, 1.3), (3.0, 1.2), (1.9, 2.3), (2.5, 4.5), (1.9, 6.2),
+                    (-0.5, 7.0), (-3.9, 6.0), (-6.4, 3.4), (-7.4, 0.1), (-6.3, -3.5),
+                    (-3.8, -6.1),
+                ].map(point),
+                color, STROKE, true,
+            );
+            for dot in [(-4.2, 0.6), (-2.7, -3.2), (0.9, -4.3), (4.3, -2.5)] {
+                circle(point(dot), 0.85, color, true, 0.0);
+            }
+        }
+        SidebarIcon::Briefcase => {
+            stroke_rect(rect(-7.2, -3.5, 7.2, 6.3), color, 1.5, STROKE);
+            polyline(
+                &[(-2.7, -3.5), (-2.7, -5.9), (2.7, -5.9), (2.7, -3.5)].map(point),
+                color, STROKE, false,
+            );
+            line(point((-7.2, 0.3)), point((7.2, 0.3)), color, STROKE);
+            line(point((0.0, 0.3)), point((0.0, 2.1)), color, STROKE);
+        }
+        SidebarIcon::Play => polyline(
+            &[(-4.4, -7.1), (7.2, 0.0), (-4.4, 7.1)].map(point),
+            color, STROKE, true,
+        ),
+        SidebarIcon::Code => {
+            polyline(&[(-4.0, -3.8), (-8.0, 0.0), (-4.0, 3.8)].map(point), color, STROKE, false);
+            line(point((2.3, -6.7)), point((-2.3, 6.7)), color, STROKE);
+            polyline(&[(4.0, -3.8), (8.0, 0.0), (4.0, 3.8)].map(point), color, STROKE, false);
+        }
+        SidebarIcon::Grid => {
+            for (left, top) in [(-6.6, -6.6), (1.1, -6.6), (-6.6, 1.1), (1.1, 1.1)] {
+                stroke_rect(rect(left, top, left + 5.5, top + 5.5), color, 1.0, STROKE);
+            }
+        }
+        SidebarIcon::Download => {
+            circle(center, 7.4, color, false, STROKE);
+            line(point((0.0, -3.7)), point((0.0, 3.4)), color, STROKE);
+            polyline(&[(-2.8, 0.6), (0.0, 3.4), (2.8, 0.6)].map(point), color, STROKE, false);
+        }
+    }
+}
+
 fn paint_lateral(h: f32) {
     let c = cores();
     let v = visual();
@@ -1100,7 +1188,7 @@ fn paint_lateral(h: f32) {
         _ => None,
     };
     let rad = if v == Visual::Sequoia { 6.0 } else { 9.0 };
-    for (i, (nome, glifo, sf)) in ABAS.iter().enumerate() {
+    for (i, &(nome, icon)) in ABAS.iter().enumerate() {
         let r = rf(x0, y, x1, y + 32.0);
         let on = sel == Some(i);
         if on {
@@ -1108,15 +1196,17 @@ fn paint_lateral(h: f32) {
         } else if quente(K::Aba, &i.to_string()) {
             fill(r, if d { rgb(255, 255, 255, 0.05) } else { rgb(0, 0, 0, 0.035) }, rad);
         }
-        simbolo(sf, glifo, rf(r.left + 6.0, r.top + 7.0, r.left + 26.0, r.bottom - 7.0), c.azul, "icon");
-        text(&tr(nome), tf(if on { "sideb" } else { "side" }), rf(r.left + 34.0, r.top, r.right - 30.0, r.bottom), c.texto);
-        if i == 7 && !a().atualizacoes.is_empty() {
+        paint_sidebar_icon(icon, pt(r.left + 16.0, (r.top + r.bottom) / 2.0), c.azul);
+        let mut label_end = r.right - 8.0;
+        if matches!(icon, SidebarIcon::Download) && !a().atualizacoes.is_empty() {
             let n = a().atualizacoes.len().to_string();
-            let bw = text_w(tf("mini_c"), &n) + 12.0;
-            let br_ = rf(r.right - 6.0 - bw.max(18.0), r.top + 7.0, r.right - 6.0, r.bottom - 7.0);
-            fill(br_, if d { rgb(255, 255, 255, 0.14) } else { rgb(0, 0, 0, 0.10) }, 9.0);
-            text(&n, tf("mini_c"), br_, c.cinza);
+            let badge_width = (text_w(tf("mini_c"), &n) + 12.0).max(18.0);
+            let badge = rf(r.right - 6.0 - badge_width, r.top + 7.0, r.right - 6.0, r.bottom - 7.0);
+            fill(badge, if d { rgb(255, 255, 255, 0.14) } else { rgb(0, 0, 0, 0.10) }, 9.0);
+            text(&n, tf("mini_c"), badge, c.texto);
+            label_end = badge.left - 8.0;
         }
+        text(&tr(nome), tf(if on { "sideb" } else { "side" }), rf(r.left + 34.0, r.top, label_end, r.bottom), c.texto);
         hit(K::Aba, &i.to_string(), r);
         y += 34.0;
     }
@@ -1457,7 +1547,7 @@ fn menu_global() {
             item(m, RECARREGAR, &tr("Recarregar Página"), "Ctrl+R");
             item(m, VOLTAR, &tr("Voltar"), "Alt+←");
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-            for (i, (nome, _, _)) in ABAS.iter().enumerate() {
+            for (i, (nome, _)) in ABAS.iter().enumerate() {
                 item(m, ABA0 + i as u16, &tr(nome), &format!("Ctrl+{}", i + 1));
             }
             let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
