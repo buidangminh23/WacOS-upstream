@@ -12,7 +12,7 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
-use comum::windows::Win32::Graphics::Gdi::{BITMAPINFOHEADER, HDC};
+use comum::windows::Win32::Graphics::Gdi::{ScreenToClient, BITMAPINFOHEADER, HDC};
 use comum::windows::Win32::Graphics::Imaging::*;
 use comum::windows::Win32::Storage::FileSystem::*;
 use comum::windows::Win32::System::Com::*;
@@ -24,10 +24,12 @@ use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
+mod colecoes;
+
 const WM_SCAN: u32 = WM_APP + 3;
 const WM_THUMB: u32 = WM_APP + 4;
 const HEADH: f32 = 40.0;
-const NAMES: [&str; 5] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos"];
+const NAMES: [&str; 7] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos", "Memórias", "Lugares"];
 const FILTERS: [&str; 8] = ["Original", "Vívido", "Dramático", "Quente", "Frio", "Mono", "Prata", "Noir"];
 
 #[derive(Clone)]
@@ -57,6 +59,8 @@ struct Cell {
     year: i32,
     ym: i32,
     count: usize,
+    /// foto de capa dos cartões (índice em `all`)
+    capa: usize,
 }
 /// Prefixo do pedido de miniatura grande (capa dos cartões de Anos e Meses)
 const BIG: &str = "\u{1}";
@@ -115,6 +119,7 @@ struct App {
     sb_hidden: bool,
     ed: Editor,
     tf: HashMap<&'static str, IDWriteTextFormat>,
+    col: colecoes::Colecoes,
 }
 static A: Global<Option<App>> = Global::new(None);
 fn a() -> &'static mut App {
@@ -399,6 +404,17 @@ fn ft_now() -> u64 {
     d.as_secs() * 10_000_000 + 116444736000000000
 }
 fn filter() {
+    if colecoes::ativo() {
+        let mut v = colecoes::itens_visao();
+        if a().newest {
+            v.reverse();
+        }
+        a().shown = v;
+        if a().sel >= a().shown.len() as i32 {
+            a().sel = -1;
+        }
+        return;
+    }
     let a = a();
     let q = a.search.to_lowercase();
     let n = ft_now();
@@ -458,7 +474,11 @@ fn layout() {
     let wd = sz.width - a.sb - 2.0 * m;
     let mut marks: Vec<(i32, i32, f32)> = Vec::new();
     let mut y = if gg { 6.0 } else { 8.0 };
-    if gg && a.show_mode < 2 {
+    if colecoes::principal() {
+        if a.view == colecoes::V_MEMORIAS {
+            y += colecoes::layout_memorias(a.sb + m, wd, y);
+        }
+    } else if gg && a.show_mode < 2 && !colecoes::ativo() {
         // como no Fotos do Mac: um cartão por ano (ou por mês) com a foto mais recente como capa
         let years = a.show_mode == 0;
         let mut groups: Vec<(i32, i32, usize, usize)> = Vec::new(); // (ano, ano*12+mês, capa, quantidade)
@@ -486,7 +506,7 @@ fn layout() {
             let x = a.sb + m + col as f32 * (cw + gap);
             let yy = y + row as f32 * (ch + gap);
             marks.push((g.0, g.1, yy));
-            a.cells.push(Cell { idx: g.2, r: rf(x, a.tb + yy, x + cw, a.tb + yy + ch), card: if years { 1 } else { 2 }, year: g.0, ym: g.1, count: g.3 });
+            a.cells.push(Cell { idx: g.2, r: rf(x, a.tb + yy, x + cw, a.tb + yy + ch), card: if years { 1 } else { 2 }, year: g.0, ym: g.1, count: g.3, capa: a.shown[g.2] });
         }
         let rows = (groups.len() as i32 + cols - 1) / cols;
         y += rows as f32 * (ch + gap);
@@ -510,7 +530,7 @@ fn layout() {
                 }
             }
             let x = a.sb + m + col as f32 * (cw + a.gap);
-            a.cells.push(Cell { idx: k, r: rf(x, a.tb + y, x + cw, a.tb + y + cw), card: 0, year: 0, ym: 0, count: 0 });
+            a.cells.push(Cell { idx: k, r: rf(x, a.tb + y, x + cw, a.tb + y + cw), card: 0, year: 0, ym: 0, count: 0, capa: 0 });
             col += 1;
             if col >= cols {
                 col = 0;
@@ -557,7 +577,7 @@ fn thumb_bmp(key: &str, now: u64) -> Option<ID2D1Bitmap> {
 }
 /// Cartão de Anos/Meses: capa preenchendo o cartão, faixa escura em cima e o título por cima, como no Mac
 fn draw_card(c: &Cell, r: RectF, dark: bool, now: u64) {
-    let path = a().all[a().shown[c.idx]].path.clone();
+    let path = a().all[c.capa].path.clone();
     let bmp = thumb_bmp(&format!("{BIG}{path}"), now).or_else(|| a().thumbs.get(&path).and_then(|t| t.bmp.clone()));
     unsafe {
         let rtt = app2d::rt();
@@ -582,9 +602,19 @@ fn draw_card(c: &Cell, r: RectF, dark: bool, now: u64) {
         }
     }
     let white = rgb(255, 255, 255, 1.0);
-    let title = if c.card == 1 { c.year.to_string() } else { format!("{} {}", idioma::month_name(c.ym % 12 + 1, false), c.year) };
+    let (title, sub) = match c.card {
+        1 => (c.year.to_string(), String::new()),
+        2 => (format!("{} {}", idioma::month_name(c.ym % 12 + 1, false), c.year), String::new()),
+        _ => colecoes::texto_cartao(c.idx),
+    };
     text(&title, tf("card"), rf(r.left + 18.0, r.top + 12.0, r.right - 18.0, r.top + 48.0), white);
-    let n = if c.count == 1 { tr("1 Foto") } else { cf!(tr("%d Fotos"), c.count as i32) };
+    let n = if !sub.is_empty() {
+        sub
+    } else if c.count == 1 {
+        tr("1 Foto")
+    } else {
+        cf!(tr("%d Fotos"), c.count as i32)
+    };
     text(&n, tf("cardsub"), rf(r.left + 19.0, r.top + 46.0, r.right - 18.0, r.top + 64.0), rgb(255, 255, 255, 0.85));
 }
 fn draw_cell(r: RectF, idx: usize, golden: bool, dark: bool, now: u64) -> RectF {
@@ -658,6 +688,9 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
     layout();
     let (tb, x0) = (a().tb, a().sb);
     a().scroll = a().scroll.clamp(0.0, (a().total - (sz.height - tb)).max(0.0));
+    if colecoes::principal() && a().view == colecoes::V_LUGARES {
+        colecoes::pintar_mapa(dark);
+    }
     push_clip(rf(x0, tb, sz.width, sz.height));
     let now = unsafe { GetTickCount64() };
     let mut last_bottom = tb;
@@ -683,7 +716,12 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         }
         text(&t, tf("titleg"), rf(x0 + 17.0, y + 8.0, sz.width - 17.0, y + HEADH - 6.0), text_c);
     }
-    if a().shown.is_empty() {
+    if colecoes::principal() {
+        if a().view == colecoes::V_MEMORIAS && a().cells.is_empty() {
+            let t = if a().scanning { tr("Lendo a biblioteca…") } else { tr("Nenhuma Memória") };
+            text(&t, tf("title"), rf(x0, tb, sz.width, sz.height), gray);
+        }
+    } else if a().shown.is_empty() {
         let t = if a().scanning {
             tr("Lendo a biblioteca…")
         } else if !a().search.is_empty() {
@@ -708,8 +746,23 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
     fill(rf(x0, 0.0, sz.width, tb), if dark { rgb(30, 30, 30, 1.0) } else { rgb(255, 255, 255, 1.0) }, 0.0);
     fill(rf(x0, tb - 0.5, sz.width, tb), sep, 0.0);
     // semaforos_direita=1: sem a faixa dos três botões à esquerda (79 pt), o título sobe para perto da borda
-    let tx = x0 + if a().sb_hidden { comum::semaforo::faixa_esq() + 61.0 } else { 20.0 };
-    text(&tr(NAMES[a().view as usize]), tf("titleg"), rf(tx, 10.0, tx + 300.0, 29.0), text_c);
+    let mut tx = x0 + if a().sb_hidden { comum::semaforo::faixa_esq() + 61.0 } else { 20.0 };
+    let titulo = match &a().col.sub {
+        Some(sub) => {
+            // ‹ para voltar às Memórias ou ao mapa
+            let cy = 26.0;
+            let b = rf(tx - 4.0, cy - 16.0, tx + 28.0, cy + 16.0);
+            glass_button(b, dark, false);
+            bar_button(b);
+            line(pt(b.left + 18.0, cy - 7.0), pt(b.left + 11.0, cy), text_c, 2.0);
+            line(pt(b.left + 11.0, cy), pt(b.left + 18.0, cy + 7.0), text_c, 2.0);
+            a().gh.push((20, 0, b));
+            tx += 40.0;
+            sub.titulo.clone()
+        }
+        None => tr(NAMES[a().view as usize]),
+    };
+    text(&titulo, tf("titleg"), rf(tx, 10.0, tx + 300.0, 29.0), text_c);
     if let (Some(&f), Some(&l)) = (a().shown.first(), a().shown.last()) {
         let (t0, t1) = (a().all[f].time.min(a().all[l].time), a().all[f].time.max(a().all[l].time));
         let fmt = |t: u64| idioma::date(&st_local(t), idioma::D_SHORT);
@@ -756,21 +809,25 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         }
         r_.set(r_.get() - 12.0);
     }
-    if r_.get() - 253.0 - 16.0 - 73.0 > tx + 160.0 {
-        let r = group(253.0);
-        let seg = ["Anos", "Meses", "Todas as Fotos"];
-        let ws = [70.0, 76.0, 107.0];
-        let mut x = r.left;
-        for i in 0..3 {
-            let c = rf(x, r.top, x + ws[i], r.bottom);
-            if i as i32 == a().show_mode {
-                fill(rf(c.left + 4.0, c.top + 4.0, c.right - 4.0, c.bottom - 4.0), if dark { rgb(255, 255, 255, 0.14) } else { rgb(0, 0, 0, 0.08) }, 14.0);
+    // Memórias e Lugares não têm Anos/Meses
+    let com_seg = !colecoes::ativo();
+    if r_.get() - if com_seg { 253.0 + 16.0 } else { 0.0 } - 73.0 > tx + 160.0 {
+        if com_seg {
+            let r = group(253.0);
+            let seg = ["Anos", "Meses", "Todas as Fotos"];
+            let ws = [70.0, 76.0, 107.0];
+            let mut x = r.left;
+            for i in 0..3 {
+                let c = rf(x, r.top, x + ws[i], r.bottom);
+                if i as i32 == a().show_mode {
+                    fill(rf(c.left + 4.0, c.top + 4.0, c.right - 4.0, c.bottom - 4.0), if dark { rgb(255, 255, 255, 0.14) } else { rgb(0, 0, 0, 0.08) }, 14.0);
+                }
+                text(&tr(seg[i]), tf("seg"), c, text_c);
+                a().gh.push((10, i as i32, c));
+                x += ws[i];
             }
-            text(&tr(seg[i]), tf("seg"), c, text_c);
-            a().gh.push((10, i as i32, c));
-            x += ws[i];
+            r_.set(r_.get() - 16.0);
         }
-        r_.set(r_.get() - 16.0);
         let z = group(73.0);
         let ra = rf(z.left, z.top, z.left + 36.5, z.bottom);
         let rb = rf(z.left + 36.5, z.top, z.right, z.bottom);
@@ -789,11 +846,11 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         icon_sidebar(pt(190.0, cy), text_c);
         a().gh.push((2, 0, tbtn));
         bar_button(tbtn);
-        let icons = ["\u{E8B9}", "\u{EB51}", "\u{E823}", "\u{E714}", "\u{E722}"];
-        let order = [0, 1, 2, 4, 3];
-        let ys = [68.0, 132.0, 164.0, 196.0, 228.0];
-        text(&tr("Fixados"), tf("sec"), rf(16.0, 98.0, sb, 114.0), gray);
-        for k in 0..5 {
+        let icons = ["\u{E8B9}", "\u{E81C}", "\u{E707}", "\u{EB51}", "\u{E823}", "\u{E714}", "\u{E722}"];
+        let order = [0, 5, 6, 1, 2, 4, 3];
+        let ys = [68.0, 100.0, 132.0, 196.0, 228.0, 260.0, 292.0];
+        text(&tr("Fixados"), tf("sec"), rf(16.0, 162.0, sb, 178.0), gray);
+        for k in 0..7 {
             let v = order[k];
             let r = rf(10.0, ys[k] - 16.0, sb - 10.0, ys[k] + 16.0);
             let on = v == a().view;
@@ -1459,11 +1516,17 @@ fn click_golden(h: HWND, m: u32, x: f32, y: f32) -> bool {
         match g.0 {
             1 => {
                 a().view = g.1;
+                a().col.sub = None;
                 a().sel = -1;
                 filter();
-                a().scroll = scroll_start();
+                a().scroll = if colecoes::ativo() { 0.0 } else { scroll_start() };
+            }
+            20 => {
+                colecoes::voltar();
             }
             2 => sidebar_toggle(),
+            3 if colecoes::principal() && a().view == colecoes::V_LUGARES => colecoes::zoom_mapa(-1, None),
+            4 if colecoes::principal() && a().view == colecoes::V_LUGARES => colecoes::zoom_mapa(1, None),
             3 => zoom(1.0 / 1.2),
             4 => zoom(1.2),
             5 => toggle_fav(),
@@ -1545,6 +1608,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_SCAN => {
                 a().all = *Box::from_raw(l.0 as *mut Vec<ItemF>);
                 a().scanning = false;
+                colecoes::iniciar_gps();
                 filter();
                 a().scroll = scroll_start();
                 invalidate();
@@ -1556,9 +1620,26 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     invalidate();
                 }
             }
+            colecoes::WM_GPS => {
+                colecoes::gps_chegou(*Box::from_raw(l.0 as *mut HashMap<String, (f64, f64)>));
+                invalidate();
+            }
+            colecoes::WM_TILE => {
+                let (k, img) = *Box::from_raw(l.0 as *mut ((i32, i32, i32, bool), Option<(u32, u32, Vec<u8>)>));
+                colecoes::tile_chegou(k, img);
+            }
+            colecoes::WM_GEO => {
+                let (k, n) = *Box::from_raw(l.0 as *mut (String, String));
+                colecoes::geo_chegou(k, n);
+                invalidate();
+            }
             WM_MOUSEWHEEL => {
                 let d = wheel_delta(w_) / 120.0;
-                if loword(w_.0) & 0x0008 != 0 {
+                if colecoes::principal() && a().view == colecoes::V_LUGARES {
+                    let mut p = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+                    let _ = ScreenToClient(h, &mut p);
+                    colecoes::zoom_mapa(if d > 0.0 { 1 } else { -1 }, Some((p.x as f32 / s_, p.y as f32 / s_)));
+                } else if loword(w_.0) & 0x0008 != 0 {
                     zoom(if d > 0.0 { 1.12 } else { 1.0 / 1.12 });
                 } else {
                     a().scroll -= d * 120.0;
@@ -1568,6 +1649,8 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSEMOVE | WM_LBUTTONUP => {
                 if a().ed.on {
                     edit_mouse(m, x, y);
+                } else {
+                    colecoes::mouse_mapa(m, x, y);
                 }
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONUP => {
@@ -1579,6 +1662,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 if bar() > 0.0 {
                     if click_golden(h, m, x, y) || x < a().sb || y < a().tb {
+                        return LRESULT(0);
+                    }
+                    if colecoes::mouse_mapa(m, x, y) {
                         return LRESULT(0);
                     }
                 } else if x < a().sb {
@@ -1593,7 +1679,10 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     return LRESULT(0);
                 }
                 if let Some(card) = a().cells.iter().find(|c| c.card > 0 && in_rect(&c.r, x, y + a().scroll)).copied() {
-                    if m == WM_LBUTTONDOWN {
+                    if m == WM_LBUTTONDOWN && card.card == 3 {
+                        colecoes::abrir_memoria(card.idx);
+                        a().drill_t = GetTickCount64();
+                    } else if m == WM_LBUTTONDOWN {
                         // Anos -> Meses daquele ano; Meses -> Todas as Fotos naquele mês
                         a().jump = Some(if card.card == 1 { (card.year, -1) } else { (card.year, card.ym) });
                         a().show_mode = card.card as i32;
@@ -1645,6 +1734,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     } else if ctrl && k == 'S' as u16 {
                         edit_save();
                     }
+                    return LRESULT(0);
+                }
+                if k == VK_ESCAPE.0 && colecoes::voltar() {
                     return LRESULT(0);
                 }
                 if k == 'E' as u16 && !ctrl {
