@@ -1788,6 +1788,50 @@ fn activate_packaged_inner(target: &str, args: &str, allow_explorer: bool) -> bo
     });
     true
 }
+pub fn launch_shell_item(target: &str) {
+    if shell::foto() || shell::open_calculator(target) {
+        return;
+    }
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    let (target, exe) = (target.to_string(), exe_of_launch(target));
+    std::thread::spawn(move || unsafe {
+        let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        if !launch_no_occlusion(&target, "", &exe) && !activate_packaged(&target, "") {
+            open_shell_item(&target);
+        }
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+    });
+}
+unsafe fn open_shell_item(target: &str) {
+    let name = wz(target);
+    let mut pidl = std::ptr::null_mut();
+    if let Err(e) = SHParseDisplayName(pc(&name), None, &mut pidl, 0, None) {
+        log!("apps: não achou {target} ({e})");
+        return;
+    }
+    let dir = wz(&shell::pasta_do_app(target));
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_IDLIST | SEE_MASK_NOASYNC,
+        lpIDList: pidl as *mut c_void,
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    if dir.len() > 1 {
+        info.lpDirectory = pc(&dir);
+    }
+    if let Err(e) = ShellExecuteExW(&mut info) {
+        log!("apps: não abriu {target} ({e})");
+    }
+    CoTaskMemFree(Some(pidl as *const c_void));
+}
+fn exe_of_launch(target: &str) -> String {
+    list().iter().find(|a| a.launch == target && !a.exe.is_empty()).map(|a| a.exe.clone()).unwrap_or_default()
+}
 /// apps Chromium/Electron: abre sem a "oclusão" (a miniatura do Mission Control fica viva)
 pub fn launch_no_occlusion(target: &str, args: &str, exe_hint: &str) -> bool {
     if shell::setting("chromium_sem_oclusao", "1") != "1" {
@@ -1795,12 +1839,7 @@ pub fn launch_no_occlusion(target: &str, args: &str, exe_hint: &str) -> bool {
     }
     let (mut exe, mut cmd_args, mut dir) = (String::new(), String::new(), String::new());
     let mut t = target.to_string();
-    let mut hint = exe_hint.to_string();
-    if hint.is_empty() {
-        if let Some(a) = list().iter().find(|a| a.launch == target && !a.exe.is_empty()) {
-            hint = a.exe.clone();
-        }
-    }
+    let hint = exe_hint.to_string();
     unsafe {
         if let Some(id) = target.strip_prefix("shell:AppsFolder\\") {
             if id.contains('!') {
@@ -2189,10 +2228,10 @@ pub fn launch(a: &mut App, args: &str) {
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
-    let (c, args) = (a.clone(), args.to_string());
+    let (c, args, known_exe) = (a.clone(), args.to_string(), exe_of_launch(&a.launch));
     std::thread::spawn(move || unsafe {
         let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        launch_now(c, &args);
+        launch_now(c, &args, &known_exe);
         if ci.is_ok() {
             CoUninitialize();
         }
@@ -2266,7 +2305,7 @@ fn chrome_launch(a: &App, local: &str, args: &str) -> Option<(String, String)> {
     Some((exe, flags))
 }
 
-fn launch_now(mut a: App, args: &str) {
+fn launch_now(mut a: App, args: &str, known_exe: &str) {
     if a.pinned {
         let id0 = a.id.clone();
         if heal(&mut a) {
@@ -2308,7 +2347,7 @@ fn launch_now(mut a: App, args: &str) {
     if shell::open_calculator(&format!("{}|{}|{}", a.id, a.launch, a.exe)) {
         return;
     }
-    if launch_no_occlusion(&a.launch, args, &a.exe) {
+    if launch_no_occlusion(&a.launch, args, if a.exe.is_empty() { known_exe } else { &a.exe }) {
         return;
     }
     let lw = format!("{}|{}", a.launch, a.exe).to_lowercase();

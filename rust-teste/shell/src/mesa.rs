@@ -573,9 +573,7 @@ fn start_watchdog() {
             let n = wz(&format!("SequoiaMesaFim-{}", GetCurrentProcessId()));
             st.end_event = CreateEventW(None, true, false, pc(&n)).unwrap_or_default();
         }
-        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new(&exe).arg("--mesa-vigia").arg(GetCurrentProcessId().to_string()).creation_flags(0x0800_0000).spawn();
+        shell::spawn_own_process(vec!["--mesa-vigia".into(), GetCurrentProcessId().to_string()], |e| log!("mesa: o vigia não abriu ({e})"));
     }
 }
 // ------------------------------------------------------------------ papel de parede
@@ -4736,9 +4734,7 @@ pub fn vigia_partida_inicia() {
         let pid = GetCurrentProcessId();
         // o evento fica aberto até o Shell sair (o vigia o abre pelo nome)
         let _ = CreateEventW(None, true, false, pc(&nome_pronta(pid)));
-        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new(&exe).arg("--vigia-partida").arg(pid.to_string()).creation_flags(0x0800_0000).spawn();
+        shell::spawn_own_process(vec!["--vigia-partida".into(), pid.to_string()], |e| log!("mesa: o vigia da partida não abriu ({e})"));
     }
 }
 /// fim da partida (o vigia da mesa já está de pé): o vigia da partida sai

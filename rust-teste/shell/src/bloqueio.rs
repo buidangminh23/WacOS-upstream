@@ -1322,14 +1322,7 @@ fn start_watchdog() {
         let pid = GetCurrentProcessId();
         st.end_event = CreateEventW(None, true, false, pc(&wz(&format!("ShellBloqueioFim-{pid}")))).unwrap_or_default();
         st.locked_event = CreateEventW(None, true, false, pc(&wz(&format!("ShellBloqueioAtivo-{pid}")))).unwrap_or_default();
-        let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-        let mut cmd = wz(&format!("\"{exe}\" --vigia {pid} {}", st.policy_set as i32));
-        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
-        let mut pi = PROCESS_INFORMATION::default();
-        if CreateProcessW(None, PWSTR(cmd.as_mut_ptr()), None, None, false, CREATE_NO_WINDOW, None, None, &si, &mut pi).is_ok() {
-            let _ = CloseHandle(pi.hThread);
-            let _ = CloseHandle(pi.hProcess);
-        }
+        shell::spawn_own_process(vec!["--vigia".into(), pid.to_string(), (st.policy_set as i32).to_string()], |e| log!("bloqueio: o vigia não abriu ({e})"));
     }
 }
 pub fn active() -> bool {
