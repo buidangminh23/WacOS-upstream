@@ -123,6 +123,7 @@ pub fn fora_de_tudo(h: HWND) -> bool {
     }
 }
 const EXCLUDED_EXE: &[&str] = &[
+    "chrome-headless-shell.exe", "winget.exe",
     // apps Qt e de jogo cuja janela a DLL quebra (PRs #224 e #225, 28/11/2026): Premiere Pro (issue #219: atalhos e o
     // fechar da barra paravam), VLC (issue #220: barra quebrada, duplo clique sem tela cheia), GeForce NOW (issues #195 e
     // #197: botões do Windows na barra e o jogo numa janela pequena)
