@@ -584,7 +584,7 @@ fn draw_card(c: &Cell, r: RectF, dark: bool, now: u64) {
     let white = rgb(255, 255, 255, 1.0);
     let title = if c.card == 1 { c.year.to_string() } else { format!("{} {}", idioma::month_name(c.ym % 12 + 1, false), c.year) };
     text(&title, tf("card"), rf(r.left + 18.0, r.top + 12.0, r.right - 18.0, r.top + 48.0), white);
-    let n = cf!(tr("%d Fotos"), c.count as i32);
+    let n = if c.count == 1 { tr("1 Foto") } else { cf!(tr("%d Fotos"), c.count as i32) };
     text(&n, tf("cardsub"), rf(r.left + 19.0, r.top + 46.0, r.right - 18.0, r.top + 64.0), rgb(255, 255, 255, 0.85));
 }
 fn draw_cell(r: RectF, idx: usize, golden: bool, dark: bool, now: u64) -> RectF {

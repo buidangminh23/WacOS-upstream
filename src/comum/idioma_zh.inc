@@ -1429,6 +1429,7 @@
 { L"Meses", L"月" },
 { L"Todas as Fotos", L"所有照片" },
 { L"%d Fotos", L"%d 张照片" },
+{ L"1 Foto", L"1 张照片" },
 { L"%d Vídeos", L"%d 个视频" },
 { L"%d Fotos, %d Vídeos", L"%d 张照片、%d 个视频" },
 { L"Buscar em Álbuns", L"在专辑中查找" },

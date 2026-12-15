@@ -1426,6 +1426,7 @@
 { L"Meses", L"월" },
 { L"Todas as Fotos", L"모든 사진" },
 { L"%d Fotos", L"사진 %d장" },
+{ L"1 Foto", L"사진 1장" },
 { L"%d Vídeos", L"비디오 %d개" },
 { L"%d Fotos, %d Vídeos", L"사진 %d장, 비디오 %d개" },
 { L"Buscar em Álbuns", L"앨범에서 찾기" },
