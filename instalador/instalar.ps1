@@ -100,21 +100,57 @@ if ($abertos) {
     Start-Sleep 1
 }
 
+function Copy-InstallTree([string]$From, [string]$To, [string]$Aside) {
+    $failed = New-Object System.Collections.Generic.List[string]
+    $root = (Resolve-Path $From).Path.TrimEnd('\')
+    $files = @(Get-ChildItem $root -Recurse -File | Where-Object { $_.Extension -ne '.log' } | Sort-Object { $_.Name -eq 'versao.txt' })
+    foreach ($file in $files) {
+        $relative = $file.FullName.Substring($root.Length + 1)
+        $target = Join-Path $To $relative
+        $hash = (Get-FileHash $file.FullName).Hash
+        if ($failed.Count -and $file.Name -eq 'versao.txt') { continue }
+        try {
+            if ((Test-Path -LiteralPath $target) -and (Get-FileHash -LiteralPath $target -ErrorAction SilentlyContinue).Hash -eq $hash) { continue }
+            New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+            for ($attempt = 0; $attempt -lt 3; $attempt++) {
+                try { Copy-Item -LiteralPath $file.FullName -Destination $target -Force -ErrorAction Stop; break }
+                catch {
+                    if (Test-Path -LiteralPath $target) {
+                        $moved = Join-Path $Aside ('{0:yyyyMMddHHmmssfff}\{1}' -f (Get-Date), $relative)
+                        New-Item -ItemType Directory -Force (Split-Path $moved) | Out-Null
+                        Move-Item -LiteralPath $target -Destination $moved -Force -ErrorAction SilentlyContinue
+                    }
+                    Start-Sleep -Milliseconds 300
+                }
+            }
+            if ((Get-FileHash -LiteralPath $target).Hash -ne $hash) { throw 'hash mismatch' }
+        } catch { $failed.Add($relative) }
+    }
+    $failed
+}
+
 # 1. Programas, ícones e sons
 New-Item -ItemType Directory -Force $dest | Out-Null
 Anota "instalando de $src"
 # cursor-leopard: o cursor do tema Mac OS X Leopard, em <instalação>\cursor\Leopard (o Shell aplica ao entrar no tema)
 if (Test-Path "$src\cursor-leopard\Leopard") {
-    robocopy "$src\cursor-leopard\Leopard" "$dest\cursor\Leopard" /E /NFL /NDL /NJH /NJS /NP | Out-Null
+    robocopy "$src\cursor-leopard\Leopard" "$dest\cursor\Leopard" /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
     Anota 'copiado: cursor\Leopard'
 }
+$emUso = Join-Path $dest 'em-uso'
+Remove-Item $emUso -Recurse -Force -ErrorAction SilentlyContinue
+$falhas = @()
 foreach ($pasta in 'bin', 'icones', 'sons', 'tools') {
     if (Test-Path "$src\$pasta") {
-        robocopy "$src\$pasta" "$dest\$pasta" /E /NFL /NDL /NJH /NJS /NP /XF *.log | Out-Null
+        $falhas += @(Copy-InstallTree "$src\$pasta" "$dest\$pasta" $emUso | ForEach-Object { "$pasta\$_" })
         Anota "copiado: $pasta"
     }
 }
-Get-ChildItem $dest -Recurse -File | Unblock-File  # veio da internet/zip: sem o aviso de "arquivo baixado"
+if ($falhas) {
+    Anota "copy failed: $($falhas -join ', ')"
+    Write-Host "Could not replace: $($falhas -join ', ')" -ForegroundColor Red
+}
+Get-ChildItem $dest -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue  # veio da internet/zip: sem o aviso de "arquivo baixado"
 # o hospedeiro de 32 bits virou o rundll32 do Windows (build-12): o exe antigo sai
 Remove-Item "$dest\bin\WacOSWindow32Host.exe" -Force -ErrorAction SilentlyContinue
 # o instalador novo (build-15) vai junto: o "Atualizar Agora" do Ajustes abre ele (sem ele, cai neste script)
@@ -252,7 +288,7 @@ if (-not (Get-ChildItem $curRaiz -Directory -ErrorAction SilentlyContinue)) { $c
 $cur = Get-ChildItem $curRaiz -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($completo -and $cur -and ($curRaiz -like "$apple*" -or (Pergunta "Usar o cursor do Mac ($($cur.Name))?"))) {
     $cdir = Join-Path $dest "cursor\$($cur.Name)"
-    robocopy $cur.FullName $cdir /E /NFL /NDL /NJH /NJS /NP | Out-Null
+    robocopy $cur.FullName $cdir /E /R:1 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
     Get-ChildItem $cdir -File | Unblock-File
     $creg = 'HKCU:\Control Panel\Cursors'
     $mapa = Get-Content "$curRaiz\cursores.txt" -Encoding utf8  # papel=arquivo (ex.: Arrow=arrowS.cur)
