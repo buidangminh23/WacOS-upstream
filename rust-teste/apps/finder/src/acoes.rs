@@ -33,6 +33,11 @@ pub const WM_APP_ZIPDONE: u32 = WM_APP + 30;
 fn ext_lower(p: &str) -> String {
     std::path::Path::new(p).extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default()
 }
+pub fn share_paths(paths: Vec<String>) {
+    if !crate::modo_foto() && comum::share::show(s().hwnd, paths).is_err() {
+        flash(&tr("Não foi possível concluir a ação"));
+    }
+}
 pub fn run_verb(verb: &str) {
     let mut paths = selected_paths();
     if paths.is_empty() {
@@ -769,7 +774,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
         M_QL => crate::quicklook::ql_toggle(),
         M_COPY => run_verb("copy"),
         M_COPYPATH => copy_pathnames(&if paths.is_empty() { vec![folder.to_string()] } else { paths.to_vec() }),
-        M_SHARE => run_verb("windows.modernshare"),
+        M_SHARE => share_paths(paths.to_vec()),
         M_WALLPAPER => usar_como_mesa(&paths[0]),
         M_TAGNONE => set_tag(paths, -1, false),
         M_NEWFOLDER => new_folder(),
@@ -1012,11 +1017,7 @@ pub fn tool_click(k: usize) {
                 show_tag_menu(below_tool(TB_TAG));
             }
         }
-        TB_SHARE => {
-            if sel_count() > 0 {
-                run_verb("windows.modernshare");
-            }
-        }
+        TB_SHARE => share_paths(selected_paths()),
         TB_TRASH => {
             if sel_count() > 0 {
                 run_verb("delete");

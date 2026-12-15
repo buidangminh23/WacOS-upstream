@@ -2164,10 +2164,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 close();
                 open_path(&p);
             } else if st.hover_share {
-                // a janela de Compartilhar do Windows
-                let f = wz(&st.path);
-                let mut se = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_INVOKEIDLIST, lpVerb: w!("windows.modernshare"), lpFile: pc(&f), nShow: SW_SHOWNORMAL.0, ..Default::default() };
-                let _ = ShellExecuteExW(&mut se);
+                if comum::share::show(h, vec![st.path.clone()]).is_err() {
+                    crate::ilha::aviso(&tr("Não foi possível concluir a ação"));
+                }
             }
             LRESULT(0)
         }

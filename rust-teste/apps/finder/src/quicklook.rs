@@ -902,7 +902,7 @@ pub fn ql_click(p: Ponto) -> bool {
         s().ql = false;
         crate::vistas::open(i);
     } else if i >= 0 && inr(&ql_share_rect(), p) {
-        crate::acoes::run_verb("windows.modernshare");
+        crate::acoes::share_paths(vec![s().items[i as usize].path.clone()]);
     }
     true
 }

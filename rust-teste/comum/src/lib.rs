@@ -35,6 +35,7 @@ pub mod novoarq; // Novo Arquivo (issue #454)
 pub mod pressao;
 pub mod rede;
 pub mod semaforo;
+pub mod share;
 pub mod simbolo;
 pub mod siri;
 pub mod whisper;
