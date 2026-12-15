@@ -18,7 +18,7 @@ use comum::windows::Win32::Storage::FileSystem::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::SystemInformation::GetTickCount64;
 use comum::windows::Win32::Media::MediaFoundation::*;
-use comum::windows::Win32::System::Time::FileTimeToSystemTime;
+use comum::windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime};
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
@@ -261,7 +261,10 @@ fn thumb_worker(q: Arc<(Mutex<VecDeque<String>>, Condvar)>, h: usize, px: i32) {
                 .or_else(|| quadro_video(&file, px))
                 .or_else(|| shell_thumbnail(&file, px, SIIGBF_RESIZETOFIT))
         } else {
-            shell_thumbnail(&file, px, SIIGBF_RESIZETOFIT)
+            // sem miniatura do Shell (arquivos do OneDrive, às vezes): a própria foto pelo WIC, antes do ícone
+            shell_thumbnail(&file, px, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY)
+                .or_else(|| decodificar_lado(&file, px as u32))
+                .or_else(|| shell_thumbnail(&file, px, SIIGBF_RESIZETOFIT))
         };
         if let Some((_, _, d)) = &mut img {
             if !d.iter().skip(3).step_by(4).any(|&a| a != 0) {
@@ -286,6 +289,28 @@ fn ask_thumb(p: &str) {
 }
 
 // ---- varredura (numa thread; o resultado volta pela mensagem)
+/// O upload da câmera do OneDrive (iPhone) dá à foto o nome da hora em que foi tirada, em UTC
+/// (`20261215_093854421_iOS.heic`), e a data do arquivo é a hora em que ele baixou; essa hora vale mais.
+fn hora_no_nome(nome: &str) -> Option<u64> {
+    let b = nome.as_bytes();
+    if b.len() < 22 || !b[..22].is_ascii() || b[8] != b'_' || !b[18..22].eq_ignore_ascii_case(b"_ios") {
+        return None;
+    }
+    let n = |a: usize, z: usize| nome.get(a..z)?.parse::<u16>().ok();
+    let st = SYSTEMTIME {
+        wYear: n(0, 4)?,
+        wMonth: n(4, 6)?,
+        wDay: n(6, 8)?,
+        wHour: n(9, 11)?,
+        wMinute: n(11, 13)?,
+        wSecond: n(13, 15)?,
+        wMilliseconds: n(15, 18)?,
+        wDayOfWeek: 0,
+    };
+    let mut ft = FILETIME::default();
+    unsafe { SystemTimeToFileTime(&st, &mut ft).ok()? };
+    Some(((ft.dwHighDateTime as u64) << 32) | ft.dwLowDateTime as u64)
+}
 fn scan_dir(dir: &std::path::Path, depth: i32, out: &mut Vec<ItemF>, shots_only: bool) {
     use std::os::windows::fs::MetadataExt;
     let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -308,12 +333,13 @@ fn scan_dir(dir: &std::path::Path, depth: i32, out: &mut Vec<ItemF>, shots_only:
             continue;
         }
         let low = nome.to_lowercase();
-        let shot = (low.starts_with("img_") && x == "png")
+        let shot = (x == "png" && (low.starts_with("img_") || low.contains("_ios.")))
             || low.starts_with("captura de tela") || low.starts_with("screenshot") || dir_s.contains("Screenshots") || dir_s.contains("Capturas");
         if shots_only && !shot {
             continue;
         }
-        out.push(ItemF { path: e.path().to_string_lossy().into_owned(), time: md.last_write_time(), video: vid, shot });
+        let time = hora_no_nome(&nome).unwrap_or_else(|| md.last_write_time());
+        out.push(ItemF { path: e.path().to_string_lossy().into_owned(), time, video: vid, shot });
     }
 }
 /// A biblioteca exportada do Fotos do iPhone traz o original e a versão editada (`IMG_1234_edited.jpeg`); como no
@@ -1080,12 +1106,26 @@ fn copiar() {
 }
 /// Decodifica a foto inteira (já girada pela orientação EXIF) em BGRA pré-multiplicado.
 fn decodificar(p: &str) -> Option<(u32, u32, Vec<u8>)> {
+    decodificar_lado(p, 0)
+}
+/// Como `decodificar`, mas com no máximo `lado` px no lado maior (0 = tamanho original)
+fn decodificar_lado(p: &str, lado: u32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let f = wic()?;
         let pw = wz(p);
         let dec = f.CreateDecoderFromFilename(pc(&pw), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
         let fr = dec.GetFrame(0).ok()?;
         let mut src: IWICBitmapSource = fr.cast().ok()?;
+        let (mut w0, mut h0) = (0u32, 0u32);
+        fr.GetSize(&mut w0, &mut h0).ok()?;
+        if lado > 0 && w0.max(h0) > lado {
+            let k = lado as f32 / w0.max(h0) as f32;
+            if let Ok(sc) = f.CreateBitmapScaler() {
+                if sc.Initialize(&src, ((w0 as f32 * k) as u32).max(1), ((h0 as f32 * k) as u32).max(1), WICBitmapInterpolationModeFant).is_ok() {
+                    src = sc.cast().ok()?;
+                }
+            }
+        }
         let mut o = 1u16;
         if let Ok(q) = fr.GetMetadataQueryReader() {
             for k in [w!("/app1/ifd/{ushort=274}"), w!("/ifd/{ushort=274}")] {
@@ -1106,7 +1146,7 @@ fn decodificar(p: &str) -> Option<(u32, u32, Vec<u8>)> {
         };
         if t != WICBitmapTransformRotate0 {
             if let Ok(rot) = f.CreateBitmapFlipRotator() {
-                if rot.Initialize(&fr, t).is_ok() {
+                if rot.Initialize(&src, t).is_ok() {
                     src = rot.cast().ok()?;
                 }
             }
