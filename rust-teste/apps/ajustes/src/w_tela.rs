@@ -200,28 +200,29 @@ pub fn set_hdr(on: bool) -> bool {
 
 // ---- Night Shift (Luz noturna do Windows)
 pub const NL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CloudStore\\Store\\DefaultAccount\\Current\\default$windows.data.bluelightreduction.bluelightreductionstate\\windows.data.bluelightreduction.bluelightreductionstate";
-pub fn luz_noturna() -> Option<bool> {
-    let d = wc::binary(HKEY_CURRENT_USER, NL_KEY, "Data")?;
-    if d.len() < 24 || d[0] != 0x43 || d[1] != 0x42 {
+fn night_light_enabled(data: &[u8]) -> Option<bool> {
+    if data.len() < 24 || !data.starts_with(b"CB") {
         return None;
     }
-    Some(d[18] == 0x15)
+    match data[18] {
+        0x13 => Some(false),
+        0x15 if data.get(23..25) == Some(&[0x10, 0x00]) => Some(true),
+        _ => None,
+    }
+}
+
+pub fn luz_noturna() -> Option<bool> {
+    night_light_enabled(&wc::binary(HKEY_CURRENT_USER, NL_KEY, "Data")?)
 }
 /// o mesmo que o Configurações grava: o tamanho do bloco interno (byte 18) passa de 0x13 para 0x15 com o campo
 /// "10 00" no índice 23, e o carimbo de hora (bytes 10 a 14, varint de 5 bytes) muda para o Windows reler
 pub fn set_luz_noturna(on: bool) -> bool {
     let Some(mut d) = wc::binary(HKEY_CURRENT_USER, NL_KEY, "Data") else { return false };
-    if d.len() < 24 || d[0] != 0x43 || d[1] != 0x42 || (d[18] != 0x13 && d[18] != 0x15) {
-        return false;
-    }
-    let ligada = d[18] == 0x15;
+    let Some(ligada) = night_light_enabled(&d) else { return false };
     if on && !ligada {
         d[18] = 0x15;
         d.splice(23..23, [0x10u8, 0x00]);
     } else if !on && ligada {
-        if d[23] != 0x10 || d[24] != 0x00 {
-            return false;
-        }
         d[18] = 0x13;
         d.drain(23..25);
     }
@@ -947,6 +948,21 @@ pub fn graficos() -> Page {
 #[cfg(test)]
 mod arrangement_tests {
     use super::*;
+
+    #[test]
+    fn truncated_night_light_state_is_not_editable() {
+        let mut data = vec![0u8; 24];
+        data[..2].copy_from_slice(b"CB");
+        data[18] = 0x15;
+        data[23] = 0x10;
+        assert_eq!(night_light_enabled(&data), None);
+        data.push(0);
+        assert_eq!(night_light_enabled(&data), Some(true));
+        data[18] = 0x13;
+        data.drain(23..25);
+        data.push(0);
+        assert_eq!(night_light_enabled(&data), Some(false));
+    }
 
     #[test]
     fn color_picker_limits_choices_to_icc_profiles() {
