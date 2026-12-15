@@ -20,8 +20,7 @@ use comum::app2d::{self, *};
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_ALTERNATE, D2D_SIZE_F,
+    D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
 };
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
@@ -93,47 +92,24 @@ fn existing_store_window() -> Option<HWND> {
 #[derive(Clone, Copy)]
 enum SidebarIcon {
     Star,
-    Controller,
     Joystick,
-    Palette,
     Paintbrush,
     PaperPlane,
-    PaperPlaneUp,
-    Play,
     Rocket,
-    Braces,
     Hammer,
     Grid,
-    Download,
     DownloadTray,
-}
-
-impl SidebarIcon {
-    fn for_visual(self, visual: Visual) -> Self {
-        if visual != Visual::Golden {
-            return self;
-        }
-        match self {
-            Self::Controller => Self::Joystick,
-            Self::Palette => Self::Paintbrush,
-            Self::PaperPlane => Self::PaperPlaneUp,
-            Self::Play => Self::Rocket,
-            Self::Braces => Self::Hammer,
-            Self::Download => Self::DownloadTray,
-            other => other,
-        }
-    }
 }
 
 const ABAS: [(&str, SidebarIcon); 8] = [
     ("Descobrir", SidebarIcon::Star),
-    ("Arcade", SidebarIcon::Controller),
-    ("Criar", SidebarIcon::Palette),
+    ("Arcade", SidebarIcon::Joystick),
+    ("Criar", SidebarIcon::Paintbrush),
     ("Trabalhar", SidebarIcon::PaperPlane),
-    ("Jogar", SidebarIcon::Play),
-    ("Desenvolver", SidebarIcon::Braces),
+    ("Jogar", SidebarIcon::Rocket),
+    ("Desenvolver", SidebarIcon::Hammer),
     ("Categorias", SidebarIcon::Grid),
-    ("Atualizações", SidebarIcon::Download),
+    ("Atualizações", SidebarIcon::DownloadTray),
 ];
 
 /// uma prateleira: título, lista do catálogo, tipo, categoria
@@ -209,6 +185,13 @@ struct Img {
     cheia: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UpgradeCheck {
+    Checking,
+    StillAvailable,
+    Unverified,
+}
+
 #[derive(Default)]
 struct App {
     tela: Option<Tela>,
@@ -226,6 +209,9 @@ struct App {
     atualizacoes: Vec<winget::Atualizacao>,
     estado_ok: bool,
     estado_lendo: bool,
+    scan_failed: bool,
+    scan_again: bool,
+    upgrade_checks: HashMap<String, UpgradeCheck>,
     ops: HashMap<String, (f32, String)>,
     feitas: HashSet<String>,
     busca: String,
@@ -490,7 +476,9 @@ fn estado_botao(p: &Produto) -> EstadoBotao {
     if let Some((f, _)) = a().ops.get(&id) {
         return EstadoBotao::Progresso(*f);
     }
-    if winget::na_fila().iter().any(|i| i.eq_ignore_ascii_case(&id)) {
+    if a().upgrade_checks.get(&id) == Some(&UpgradeCheck::Checking)
+        || winget::na_fila().iter().any(|i| i.eq_ignore_ascii_case(&id))
+    {
         return EstadoBotao::Fila;
     }
     if instalado(p) {
@@ -785,17 +773,30 @@ fn tela_atualizacoes(x: f32, mut y: f32, larg: f32) -> f32 {
     let rec = rf(x + larg - 34.0, y - 46.0, x + larg, y - 16.0);
     text("\u{E72C}", tf("icon"), rec, if quente(K::Recarregar, "") { c.texto } else { c.cinza });
     hit(K::Recarregar, "", rec);
-    if !a().estado_ok {
-        text(&tr("Procurando atualizações…"), tf("sub_c"), rf(x, y, x + larg, y + 60.0), c.cinza);
-        return y + 60.0;
-    }
     let ats = a().atualizacoes.clone();
     if ats.is_empty() {
-        text(&tr("Todos os apps estão atualizados."), tf("sub_c"), rf(x, y + 30.0, x + larg, y + 90.0), c.cinza);
+        let status = if a().estado_lendo {
+            tr("Procurando atualizações…")
+        } else if a().scan_failed {
+            tr_pick("Não foi possível buscar atualizações.", "Couldn't check for updates.")
+        } else {
+            tr("Todos os apps estão atualizados.")
+        };
+        text(&status, tf("sub_c"), rf(x, y + 30.0, x + larg, y + 90.0), c.cinza);
         return y + 100.0;
     }
-    let algum_livre = ats.iter().any(|u| !a().ops.contains_key(&u.id.to_uppercase()));
-    text(&cf!(tr("%d atualizações disponíveis"), ats.len() as i32), tf("sec"), rf(x, y, x + larg - 160.0, y + 28.0), c.texto);
+    let queue = winget::na_fila();
+    let algum_livre = ats.iter().any(|u| {
+        let id = u.id.to_uppercase();
+        !a().ops.contains_key(&id) && a().upgrade_checks.get(&id) != Some(&UpgradeCheck::Checking)
+            && !queue.iter().any(|q| q.eq_ignore_ascii_case(&id))
+    });
+    let summary = if ats.len() == 1 {
+        tr_pick("1 atualização disponível", "1 update available")
+    } else {
+        cf!(tr("%d atualizações disponíveis"), ats.len() as i32)
+    };
+    text(&summary, tf("sec"), rf(x, y, x + larg - 160.0, y + 28.0), c.texto);
     let bt = rf(x + larg - 140.0, y + 2.0, x + larg, y + 26.0);
     if algum_livre {
         if visual() == Visual::Sequoia {
@@ -827,10 +828,20 @@ fn tela_atualizacoes(x: f32, mut y: f32, larg: f32) -> f32 {
         let b = rf(r.right - bw, cy - 12.0, r.right, cy + 12.0);
         text(&u.nome, tf("nome"), rf(ir.right + 14.0, cy - 20.0, b.left - 12.0, cy - 2.0), c.texto);
         text(&format!("{} → {}  ·  {}", u.versao, u.disponivel, if u.fonte.is_empty() { "winget".into() } else { u.fonte.clone() }), tf("sub"), rf(ir.right + 14.0, cy, b.left - 12.0, cy + 18.0), c.cinza);
-        let fake = Produto { id: u.id.clone(), titulo: u.nome.clone(), ..Default::default() };
-        if a().ops.contains_key(&u.id.to_uppercase()) || winget::na_fila().iter().any(|q| q.eq_ignore_ascii_case(&u.id)) {
+        let id = u.id.to_uppercase();
+        let check = a().upgrade_checks.get(&id).copied();
+        if let Some(check) = check {
+            let status = match check {
+                UpgradeCheck::Checking => tr_pick("Verificando atualização…", "Verifying update…"),
+                UpgradeCheck::StillAvailable => tr_pick("A atualização continua disponível após a instalação.", "Update still available after installation."),
+                UpgradeCheck::Unverified => tr_pick("Não foi possível confirmar a atualização.", "Couldn't verify the update."),
+            };
+            text(&status, tf("sub"), rf(ir.right + 14.0, cy + 17.0, b.left - 12.0, cy + 36.0), c.cinza);
+        }
+        if a().ops.contains_key(&id) || queue.iter().any(|q| q.eq_ignore_ascii_case(&id)) {
+            let fake = Produto { id: u.id.clone(), titulo: u.nome.clone(), ..Default::default() };
             botao_app(&fake, b, false);
-        } else {
+        } else if check != Some(UpgradeCheck::Checking) {
             if visual() == Visual::Sequoia {
                 fill(b, c.botao, 12.0);
             } else {
@@ -1158,53 +1169,30 @@ fn tela_produto(id: &str, x: f32, mut y: f32, larg: f32) -> f32 {
 }
 
 // ---- barra lateral e barra de cima
-fn paint_sidebar_path(
-    color: Cor,
-    stroke: Option<f32>,
-    draw: impl FnOnce(&ID2D1GeometrySink),
-) {
+fn paint_sidebar_path(color: Cor, width: f32, draw: impl FnOnce(&ID2D1GeometrySink)) {
     unsafe {
         let Ok(geometry) = d2d().CreatePathGeometry() else { return };
         let Ok(sink) = geometry.Open() else { return };
-        sink.SetFillMode(D2D1_FILL_MODE_ALTERNATE);
         draw(&sink);
         if sink.Close().is_err() {
             return;
         }
         br().SetColor(&color);
-        if let Some(width) = stroke {
-            let props = D2D1_STROKE_STYLE_PROPERTIES {
-                startCap: D2D1_CAP_STYLE_ROUND,
-                endCap: D2D1_CAP_STYLE_ROUND,
-                lineJoin: D2D1_LINE_JOIN_ROUND,
-                miterLimit: 2.0,
-                ..Default::default()
-            };
-            let style = d2d().CreateStrokeStyle(&props, None).ok();
-            app2d::rt().DrawGeometry(&geometry, br(), width, style.as_ref());
-        } else {
-            app2d::rt().FillGeometry(&geometry, br(), None);
-        }
+        let props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            lineJoin: D2D1_LINE_JOIN_ROUND,
+            miterLimit: 2.0,
+            ..Default::default()
+        };
+        let style = d2d().CreateStrokeStyle(&props, None).ok();
+        app2d::rt().DrawGeometry(&geometry, br(), width, style.as_ref());
     }
-}
-
-unsafe fn sidebar_circle(sink: &ID2D1GeometrySink, center: Ponto, radius: f32) {
-    sink.BeginFigure(pt(center.x + radius, center.y), D2D1_FIGURE_BEGIN_FILLED);
-    for offset in [-radius, radius] {
-        sink.AddArc(&D2D1_ARC_SEGMENT {
-            point: pt(center.x + offset, center.y),
-            size: D2D_SIZE_F { width: radius, height: radius },
-            rotationAngle: 0.0,
-            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-            arcSize: D2D1_ARC_SIZE_SMALL,
-        });
-    }
-    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
 }
 
 unsafe fn sidebar_polygon(sink: &ID2D1GeometrySink, points: &[Ponto]) {
     if let Some((&first, tail)) = points.split_first() {
-        sink.BeginFigure(first, D2D1_FIGURE_BEGIN_FILLED);
+        sink.BeginFigure(first, D2D1_FIGURE_BEGIN_HOLLOW);
         sink.AddLines(tail);
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
     }
@@ -1227,7 +1215,7 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
         });
     };
     match icon {
-        SidebarIcon::Star => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+        SidebarIcon::Star => paint_sidebar_path(color, STROKE, |sink| unsafe {
             sidebar_polygon(
                 sink,
                 &[
@@ -1236,29 +1224,8 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
                 ].map(point),
             );
         }),
-        SidebarIcon::Controller => {
-            paint_sidebar_path(color, None, |sink| unsafe {
-                sink.BeginFigure(point((-4.5, -5.1)), D2D1_FIGURE_BEGIN_FILLED);
-                sink.AddLine(point((4.5, -5.1)));
-                curve(sink, (7.3, -5.1), (9.0, -2.2), (9.1, 1.2));
-                curve(sink, (9.5, 4.4), (7.9, 6.5), (5.5, 5.0));
-                curve(sink, (4.7, 4.5), (3.7, 3.0), (2.1, 2.8));
-                sink.AddLine(point((-2.1, 2.8)));
-                curve(sink, (-3.7, 3.0), (-4.7, 4.5), (-5.5, 5.0));
-                curve(sink, (-7.9, 6.5), (-9.5, 4.4), (-9.1, 1.2));
-                curve(sink, (-9.0, -2.2), (-7.3, -5.1), (-4.5, -5.1));
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                sidebar_polygon(sink, &[
-                    (-5.6, -2.0), (-4.4, -2.0), (-4.4, -3.3), (-3.2, -3.3),
-                    (-3.2, -2.0), (-1.9, -2.0), (-1.9, -0.8), (-3.2, -0.8),
-                    (-3.2, 0.5), (-4.4, 0.5), (-4.4, -0.8), (-5.6, -0.8),
-                ].map(point));
-                sidebar_circle(sink, point((3.1, -0.3)), 0.85);
-                sidebar_circle(sink, point((5.6, -2.4)), 0.85);
-            });
-        }
         SidebarIcon::Joystick => {
-            paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+            paint_sidebar_path(color, STROKE, |sink| unsafe {
                 sidebar_polygon(
                     sink,
                     &[(-8.15, 1.0), (0.0, -3.3), (8.15, 1.0), (0.0, 5.15)].map(point),
@@ -1272,47 +1239,25 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
             });
             circle(point((0.0, -6.0)), 1.9, color, true, 0.0);
         }
-        SidebarIcon::Palette => {
-            paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
-                sink.BeginFigure(point((0.15, -7.0)), D2D1_FIGURE_BEGIN_HOLLOW);
-                curve(sink, (-4.1, -7.0), (-7.7, -3.9), (-7.6, -0.5));
-                curve(sink, (-7.5, 1.4), (-5.6, 2.1), (-4.2, 1.4));
-                curve(sink, (-2.8, 0.6), (-1.4, 1.5), (-2.0, 2.8));
-                curve(sink, (-3.1, 5.2), (-1.6, 7.0), (0.7, 6.9));
-                curve(sink, (4.6, 6.7), (7.5, 4.1), (7.6, 0.5));
-                curve(sink, (7.7, -4.1), (4.2, -7.0), (0.15, -7.0));
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        SidebarIcon::Paintbrush => paint_sidebar_path(color, 1.35, |sink| unsafe {
+            let brush_curve = |a, b, c| sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: tilted(a),
+                point2: tilted(b),
+                point3: tilted(c),
             });
-            for dot in [(-4.4, -2.1), (-1.6, -4.2), (2.1, -4.0), (4.4, -1.6)] {
-                circle(point(dot), 0.72, color, true, 0.0);
-            }
-        }
-        SidebarIcon::Paintbrush => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
-            sidebar_polygon(
-                sink,
-                &[
-                    (-4.05, -6.2), (-2.5, -7.6), (3.85, -7.6), (3.85, -2.7),
-                    (1.3, -0.6), (1.5, 7.2), (0.6, 8.0), (-0.7, 8.0),
-                    (-1.45, 7.2), (-1.25, -0.6), (-4.05, -2.7),
-                ].map(tilted),
-            );
-            sink.BeginFigure(tilted((-3.95, -3.75)), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddLine(tilted((3.75, -3.75)));
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            sink.BeginFigure(tilted((0.95, -7.55)), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddLine(tilted((0.95, -5.25)));
+            sink.BeginFigure(tilted((-4.65, -7.4)), D2D1_FIGURE_BEGIN_HOLLOW);
+            brush_curve((-4.65, -8.8), (-2.3, -8.9), (-0.2, -8.1));
+            brush_curve((1.8, -7.35), (3.35, -7.4), (4.95, -8.45));
+            sink.AddLines(&[(4.95, -2.75), (3.15, -0.55), (1.75, -0.55), (2.0, 6.85)].map(tilted));
+            brush_curve((2.08, 8.25), (1.0, 9.0), (0.0, 9.0));
+            brush_curve((-1.15, 9.0), (-2.15, 8.15), (-2.05, 6.85));
+            sink.AddLines(&[(-1.8, -0.55), (-3.1, -0.55), (-4.65, -2.75)].map(tilted));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.BeginFigure(tilted((-4.6, -3.5)), D2D1_FIGURE_BEGIN_HOLLOW);
+            brush_curve((-1.9, -4.25), (1.2, -2.65), (4.9, -3.5));
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
         }),
-        SidebarIcon::PaperPlane => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
-            sidebar_polygon(
-                sink,
-                &[(-7.1, -5.2), (7.9, -0.9), (-5.7, 6.4), (-3.8, 0.7)].map(point),
-            );
-            sink.BeginFigure(point((-3.8, 0.7)), D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddLine(point((4.5, -0.45)));
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-        }),
-        SidebarIcon::PaperPlaneUp => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+        SidebarIcon::PaperPlane => paint_sidebar_path(color, STROKE, |sink| unsafe {
             sidebar_polygon(
                 sink,
                 &[(-7.5, -1.0), (7.5, -7.2), (2.0, 7.05), (-0.4, 1.0)].map(point),
@@ -1321,11 +1266,8 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
             sink.AddLine(point((4.75, -4.25)));
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
         }),
-        SidebarIcon::Play => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
-            sidebar_polygon(sink, &[(-4.6, -6.6), (6.1, 0.0), (-4.6, 6.6)].map(point));
-        }),
         SidebarIcon::Rocket => {
-            paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+            paint_sidebar_path(color, STROKE, |sink| unsafe {
                 sidebar_polygon(sink, &[
                     (0.0, -9.0), (2.8, -6.4), (3.95, -2.8), (3.8, 1.0),
                     (5.4, 3.2), (5.4, 6.15), (2.0, 4.55), (-2.0, 4.55),
@@ -1339,20 +1281,7 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
             });
             circle(tilted((0.0, -2.45)), 1.35, color, false, STROKE);
         }
-        SidebarIcon::Braces => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
-            for side in [-1.0, 1.0] {
-                let p = |x: f32, y: f32| (x * side, y);
-                sink.BeginFigure(point(p(2.15, -7.3)), D2D1_FIGURE_BEGIN_HOLLOW);
-                curve(sink, p(4.2, -7.3), p(4.5, -6.4), p(4.5, -4.8));
-                sink.AddLine(point(p(4.5, -2.5)));
-                curve(sink, p(4.5, -0.9), p(5.1, 0.0), p(6.7, 0.0));
-                curve(sink, p(5.1, 0.0), p(4.5, 0.9), p(4.5, 2.5));
-                sink.AddLine(point(p(4.5, 4.8)));
-                curve(sink, p(4.5, 6.4), p(4.2, 7.3), p(2.15, 7.3));
-                sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            }
-        }),
-        SidebarIcon::Hammer => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+        SidebarIcon::Hammer => paint_sidebar_path(color, STROKE, |sink| unsafe {
             sidebar_polygon(sink, &[
                 (-1.35, 8.9), (1.35, 8.9), (1.35, -1.9), (3.4, -1.9),
                 (3.4, -0.65), (5.75, -0.65), (5.75, -4.65), (3.35, -4.65),
@@ -1365,14 +1294,7 @@ fn paint_sidebar_icon(icon: SidebarIcon, center: Ponto, color: Cor) {
                 stroke_rect(rect(left, top, left + 6.2, top + 6.2), color, 1.25, STROKE);
             }
         }
-        SidebarIcon::Download => paint_sidebar_path(color, None, |sink| unsafe {
-            sidebar_circle(sink, center, 8.3);
-            sidebar_polygon(sink, &[
-                (-0.73, -4.6), (0.73, -4.6), (0.73, 2.0), (2.93, -0.05), (3.91, 1.0),
-                (0.0, 4.85), (-3.91, 1.0), (-2.93, -0.05), (-0.73, 2.0),
-            ].map(point));
-        }),
-        SidebarIcon::DownloadTray => paint_sidebar_path(color, Some(STROKE), |sink| unsafe {
+        SidebarIcon::DownloadTray => paint_sidebar_path(color, STROKE, |sink| unsafe {
             sink.BeginFigure(point((-3.5, -2.8)), D2D1_FIGURE_BEGIN_HOLLOW);
             sink.AddLine(point((-5.0, -2.8)));
             curve(sink, (-6.05, -2.8), (-6.7, -2.1), (-6.7, -1.05));
@@ -1455,9 +1377,9 @@ fn paint_lateral(h: f32) {
         } else if quente(K::Aba, &i.to_string()) {
             fill(r, if d { rgb(255, 255, 255, 0.05) } else { rgb(0, 0, 0, 0.035) }, rad);
         }
-        paint_sidebar_icon(icon.for_visual(v), pt(r.left + 16.0, (r.top + r.bottom) / 2.0), c.azul);
+        paint_sidebar_icon(icon, pt(r.left + 16.0, (r.top + r.bottom) / 2.0), c.azul);
         let mut label_end = r.right - 8.0;
-        if matches!(icon, SidebarIcon::Download) && !a().atualizacoes.is_empty() {
+        if matches!(icon, SidebarIcon::DownloadTray) && !a().atualizacoes.is_empty() {
             let n = a().atualizacoes.len().to_string();
             let badge_width = (text_w(tf("mini_c"), &n) + 12.0).max(18.0);
             let badge = rf(r.right - 6.0 - badge_width, r.top + 7.0, r.right - 6.0, r.bottom - 7.0);
@@ -1618,6 +1540,10 @@ fn voltar() {
     }
 }
 fn ler_estado() {
+    if a().estado_lendo {
+        a().scan_again = true;
+        return;
+    }
     a().estado_lendo = true;
     winget::atualizar_estado();
 }
@@ -1662,7 +1588,14 @@ fn clicou_botao(id: &str) {
     invalidate();
 }
 fn atualizar_um(id: &str, fonte: &str) {
-    a().ops.insert(id.to_uppercase(), (-1.0, String::new()));
+    let key = id.to_uppercase();
+    if a().ops.contains_key(&key) || a().upgrade_checks.get(&key) == Some(&UpgradeCheck::Checking)
+        || winget::na_fila().iter().any(|q| q.eq_ignore_ascii_case(&key))
+    {
+        return;
+    }
+    a().upgrade_checks.remove(&key);
+    a().ops.insert(key, (-1.0, String::new()));
     winget::pedir(id, fonte, Acao::Atualizar);
     timer_animacao();
 }
@@ -1739,8 +1672,13 @@ fn clique(x: f32, y: f32) {
                 shell_open(&ht.arg, None);
             }
             K::AtualizarTudo => {
+                let queue = winget::na_fila();
                 for u in a().atualizacoes.clone() {
-                    if !a().ops.contains_key(&u.id.to_uppercase()) && !winget::na_fila().iter().any(|q| q.eq_ignore_ascii_case(&u.id)) {
+                    let id = u.id.to_uppercase();
+                    if !a().ops.contains_key(&id) && a().upgrade_checks.get(&id) != Some(&UpgradeCheck::Checking)
+                        && !queue.iter().any(|q| q.eq_ignore_ascii_case(&id))
+                    {
+                        a().upgrade_checks.remove(&id);
                         winget::pedir(&u.id, &u.fonte, Acao::Atualizar);
                     }
                 }
@@ -1753,7 +1691,6 @@ fn clique(x: f32, y: f32) {
             K::Store => abrir_na_store(""),
             K::Menu => menu_produto(&ht.arg, ht.r),
             K::Recarregar => {
-                a().estado_ok = false;
                 ler_estado();
             }
         }
@@ -1975,13 +1912,31 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 teste_anota(&r);
                 match r {
                     winget::Resposta::Estado { instalados, nomes, atualizacoes, pfns, programas } => {
-                        a().instalados = instalados;
-                        a().pfns = pfns;
-                        a().programas = programas;
-                        a().nomes_inst = nomes;
-                        a().atualizacoes = atualizacoes;
-                        a().estado_ok = true;
-                        a().estado_lendo = false;
+                        let state = a();
+                        state.instalados = instalados;
+                        state.pfns = pfns;
+                        state.programas = programas;
+                        state.nomes_inst = nomes;
+                        state.estado_ok = true;
+                        state.estado_lendo = false;
+                        if std::mem::take(&mut state.scan_again) {
+                            ler_estado();
+                        } else {
+                            state.scan_failed = atualizacoes.is_none();
+                            if let Some(updates) = atualizacoes {
+                                state.upgrade_checks.retain(|id, check| {
+                                    *check = UpgradeCheck::StillAvailable;
+                                    updates.iter().any(|u| u.id.eq_ignore_ascii_case(id))
+                                });
+                                state.atualizacoes = updates;
+                            } else {
+                                for check in state.upgrade_checks.values_mut() {
+                                    if *check == UpgradeCheck::Checking {
+                                        *check = UpgradeCheck::Unverified;
+                                    }
+                                }
+                            }
+                        }
                     }
                     winget::Resposta::Progresso { id, frac, fase } => {
                         a().ops.insert(id.to_uppercase(), (frac, fase));
@@ -1997,7 +1952,11 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                                 Acao::Instalar => {
                                     a().instalados.insert(idu.clone());
                                 }
-                                Acao::Atualizar => a().atualizacoes.retain(|u| !u.id.eq_ignore_ascii_case(&id)),
+                                Acao::Atualizar => {
+                                    let state = a();
+                                    state.upgrade_checks.insert(idu, UpgradeCheck::Checking);
+                                    state.scan_again |= state.estado_lendo;
+                                }
                                 Acao::Desinstalar => {
                                     a().instalados.remove(&idu);
                                     a().nomes_inst.retain(|(i, _)| i != &idu);
@@ -2162,7 +2121,10 @@ fn teste_anota(r: &winget::Resposta) {
     let t = match r {
         winget::Resposta::Progresso { id, frac, fase } => format!("progresso {id} {frac:.3} {fase}"),
         winget::Resposta::Fim { id, acao, ok, msg } => format!("fim {id} {acao:?} ok={ok} {msg}"),
-        winget::Resposta::Estado { instalados, atualizacoes, .. } => format!("estado {} instalados, {} atualizações", instalados.len(), atualizacoes.len()),
+        winget::Resposta::Estado { instalados, atualizacoes, .. } => match atualizacoes {
+            Some(updates) => format!("estado {} instalados, {} atualizações", instalados.len(), updates.len()),
+            None => format!("estado {} instalados, update scan failed", instalados.len()),
+        },
         winget::Resposta::Aberto { id, ok } => format!("aberto {id} {ok}"),
     };
     use std::io::Write;

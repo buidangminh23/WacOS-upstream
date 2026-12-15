@@ -22,6 +22,7 @@ use comum::windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WM_WINGET: u32 = WM_APP + 41;
 const SEM_JANELA: u32 = 0x0800_0000;
+const INVALID_WINGET_ARGUMENTS: u32 = 0x8A15_0002;
 const PORTABLE_INSTALL_FAILED: u32 = 0x8A15_0052;
 const UV_PACKAGE: &str = "astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe";
 const UV_EXECUTABLES: [&str; 3] = ["uv.exe", "uvx.exe", "uvw.exe"];
@@ -46,7 +47,7 @@ pub enum Acao {
 
 pub enum Resposta {
     /// pfns: famílias de pacote instaladas (o mesmo registro que a Store lê); programas: nomes em Programas e Recursos
-    Estado { instalados: HashSet<String>, nomes: Vec<(String, String)>, atualizacoes: Vec<Atualizacao>, pfns: HashSet<String>, programas: HashSet<String> },
+    Estado { instalados: HashSet<String>, nomes: Vec<(String, String)>, atualizacoes: Option<Vec<Atualizacao>>, pfns: HashSet<String>, programas: HashSet<String> },
     Progresso { id: String, frac: f32, fase: String },
     Fim { id: String, acao: Acao, ok: bool, msg: String },
     Aberto { id: String, ok: bool },
@@ -74,13 +75,9 @@ fn winget(args: &[&str]) -> Option<std::process::Child> {
     c.spawn().ok()
 }
 fn saida(args: &[&str]) -> String {
-    let Some(mut ch) = winget(args) else { return String::new() };
-    let mut b = Vec::new();
-    if let Some(o) = ch.stdout.as_mut() {
-        let _ = o.read_to_end(&mut b);
-    }
-    let _ = ch.wait();
-    String::from_utf8_lossy(&b).into_owned()
+    winget(args).and_then(|child| child.wait_with_output().ok())
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default()
 }
 
 /// largura na tela (o winget alinha as colunas pela largura: CJK e emoji ocupam 2)
@@ -139,6 +136,61 @@ pub fn tabela(t: &str) -> Vec<Vec<String>> {
     v
 }
 
+fn scan_upgrades() -> Option<Vec<Atualizacao>> {
+    let args = ["upgrade", "--accept-source-agreements", "--disable-interactivity", "--output-locale", "en-US"];
+    let mut output = winget(&args)?.wait_with_output().ok()?;
+    if output.status.code().is_some_and(|code| code as u32 == INVALID_WINGET_ARGUMENTS) {
+        output = winget(&args[..3])?.wait_with_output().ok()?;
+    }
+    upgrade_scan_result(
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+fn upgrade_scan_result(success: bool, stdout: &str, stderr: &str) -> Option<Vec<Atualizacao>> {
+    if !success || !sem_vt(stderr).trim().is_empty() {
+        return None;
+    }
+    let output = sem_vt(stdout).replace("\r\n", "\n");
+    if output.split(['\r', '\n']).map(str::trim_start).any(|line| {
+        line.starts_with("Failed when searching source")
+            || line.starts_with("Failed when opening source")
+            || line.starts_with("Failed in attempting to update the source")
+    }) {
+        return None;
+    }
+    let updates: Vec<_> = output.split("\n\n").flat_map(tabela)
+        .filter(|row| row.len() >= 4 && !row[3].is_empty())
+        .map(|row| Atualizacao {
+            nome: row[0].clone(),
+            id: row[1].clone(),
+            versao: row[2].clone(),
+            disponivel: row[3].clone(),
+            fonte: row.get(4).cloned().unwrap_or_default(),
+            icone: String::new(),
+        })
+        .collect();
+    if !updates.is_empty() {
+        return Some(updates);
+    }
+
+    let mut confirmed_empty = false;
+    for line in output.split(['\r', '\n']).map(str::trim).filter(|line| !line.is_empty()) {
+        match line {
+            "No installed package found matching input criteria." | "No applicable upgrade found." | "No available upgrade found." => {
+                confirmed_empty = true;
+            }
+            "-" | "\\" | "|" | "/" => {}
+            line if line.starts_with(|c: char| c.is_ascii_digit())
+                && (line.contains("--include-unknown") || line.contains("--include-pinned")) => {}
+            _ => return None,
+        }
+    }
+    confirmed_empty.then_some(updates)
+}
+
 /// apps da Store instalados (ids) e as atualizações; manda Resposta::Estado
 pub fn atualizar_estado() {
     std::thread::spawn(|| {
@@ -151,17 +203,10 @@ pub fn atualizar_estado() {
             inst.insert(c[1].to_uppercase());
             nomes.push((c[1].to_uppercase(), c[0].clone()));
         }
-        let u = saida(&["upgrade", "--accept-source-agreements", "--disable-interactivity"]);
-        let mut at = Vec::new();
-        for c in tabela(&u) {
-            if c.len() < 4 || c[3].is_empty() {
-                continue;
-            }
-            at.push(Atualizacao { nome: c[0].clone(), id: c[1].clone(), versao: c[2].clone(), disponivel: c[3].clone(), fonte: c.get(4).cloned().unwrap_or_default(), icone: String::new() });
-        }
+        let mut at = scan_upgrades();
         let icones = icones_instalados();
         let mut shortcuts = None;
-        for u in at.iter_mut() {
+        for u in at.iter_mut().flatten() {
             let n = u.nome.trim_end_matches('…').to_lowercase();
             if let Some((_, ic)) = icones.iter().find(|(name, icon)| name == &n && !icon.is_empty()) {
                 u.icone = ic.clone();
@@ -312,7 +357,7 @@ fn icones_instalados() -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod update_list_tests {
-    use super::{registered_icon, tabela};
+    use super::{registered_icon, tabela, upgrade_scan_result};
 
     #[test]
     fn update_table_keeps_discord_and_rejects_winget_footer_after_short_columns() {
@@ -326,6 +371,32 @@ mod update_list_tests {
         let rows = tabela(output);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0], ["Discord", "Discord.Discord", "1.0.9273", "1.0.9274", "winget"]);
+    }
+
+    #[test]
+    fn upgrade_scan_distinguishes_empty_results_from_unavailable_results() {
+        let empty = "No installed package found matching input criteria.";
+        assert!(upgrade_scan_result(true, empty, "").unwrap().is_empty());
+        assert!(upgrade_scan_result(true, "\r\n  ", "").is_none());
+        assert!(upgrade_scan_result(false, empty, "").is_none());
+        assert!(upgrade_scan_result(true, empty, "Failed to query source").is_none());
+        assert!(upgrade_scan_result(true, &format!("Failed when searching source: winget\n{empty}"), "").is_none());
+        assert!(upgrade_scan_result(true, "Unexpected command output", "").is_none());
+    }
+
+    #[test]
+    fn upgrade_scan_includes_explicitly_targeted_updates_after_empty_message() {
+        let output = concat!(
+            "No installed package found matching input criteria.\r\n\r\n",
+            "The following packages have an upgrade available, but require explicit targeting for upgrade:\r\n",
+            "Name    Id              Version  Available Source\r\n",
+            "-------------------------------------------------\r\n",
+            "Discord Discord.Discord 1.0.9273 1.0.9274  winget\r\n",
+        );
+        let rows = upgrade_scan_result(true, output, "").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "Discord.Discord");
+        assert_eq!(rows[0].disponivel, "1.0.9274");
     }
 
     #[test]
