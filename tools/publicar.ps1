@@ -47,7 +47,9 @@ if ($SoRust) {
     if (-not (Test-Path (Join-Path $binPacote 'WacOSShell.exe'))) { L 'ERRO: a edição única não gerou o WacOSShell.exe'; exit 1 }
     # a versão que o atualizador compara: a da release, com o commit do Rust
     $rsha = (git -C $rt rev-parse HEAD).Trim()
-    Set-Content -Encoding utf8 (Join-Path $binPacote 'versao.txt') @($tag, $rsha, (Get-Date -Format 'yyyy-MM-dd HH:mm'))
+    $versionFile = Join-Path $binPacote 'versao.txt'
+    $metadata = @(Get-Content -LiteralPath $versionFile | Select-Object -Skip 3)
+    Set-Content -Encoding utf8 -LiteralPath $versionFile -Value (@($tag, $rsha, (Get-Date -Format 'yyyy-MM-dd HH:mm')) + $metadata)
     Remove-Item (Join-Path $root 'bin\WacOSTroca.exe') -ErrorAction SilentlyContinue
 } else {
 # BETA-TEST: o trocador entra no pacote do C++ e o zip da edição Rust vai junto na release

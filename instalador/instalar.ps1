@@ -25,17 +25,16 @@ function Sair { if (-not $Silencioso) { Read-Host 'Enter para sair' }; exit }
 function Anota($linha) { Add-Content -Encoding utf8 $log ("{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $linha) }
 
 $nativeSetup = Join-Path $src 'WacOSSetup.exe'
+$packageVersion = Join-Path $src 'bin\versao.txt'
 if ($Atualizar -and (Test-Path -LiteralPath $nativeSetup -PathType Leaf) -and
-    (Test-Path -LiteralPath (Join-Path $src 'bin\versao.txt') -PathType Leaf)) {
-    $supportsLocalUpdate = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($nativeSetup)).Contains('--apply-local-update')
-    if ($supportsLocalUpdate) {
-        $native = Start-Process -FilePath $nativeSetup -ArgumentList '--apply-local-update' -WorkingDirectory $src -WindowStyle Hidden -PassThru
-        $native.WaitForExit()
-        if ($native.ExitCode -ne 0 -and -not $Silencioso) {
-            Write-Host "WacOS update could not finish. See $log" -ForegroundColor Yellow
-        }
-        exit $native.ExitCode
+    (Test-Path -LiteralPath $packageVersion -PathType Leaf) -and
+    ((Get-Content -LiteralPath $packageVersion) -contains 'local-setup-update=1')) {
+    $native = Start-Process -FilePath $nativeSetup -ArgumentList '--apply-local-update' -WorkingDirectory $src -WindowStyle Hidden -PassThru
+    $native.WaitForExit()
+    if ($native.ExitCode -ne 0 -and -not $Silencioso) {
+        Write-Host "WacOS update could not finish. See $log" -ForegroundColor Yellow
     }
+    exit $native.ExitCode
 }
 
 Write-Host ("WacOS - " + $(if ($Atualizar) { "atualizar`n" } else { "instalador`n" }))
