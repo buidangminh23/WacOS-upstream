@@ -26,6 +26,7 @@ use comum::*;
 
 mod colecoes;
 mod pessoas;
+mod albuns;
 
 const WM_SCAN: u32 = WM_APP + 3;
 const WM_THUMB: u32 = WM_APP + 4;
@@ -33,7 +34,7 @@ const WM_THUMB: u32 = WM_APP + 4;
 const WM_MUDOU: u32 = WM_APP + 8;
 const TIMER_RECARGA: usize = 91;
 const HEADH: f32 = 40.0;
-const NAMES: [&str; 8] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos", "Memórias", "Lugares", "Pessoas"];
+const NAMES: [&str; 9] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos", "Memórias", "Lugares", "Pessoas", "Álbuns"];
 const FILTERS: [&str; 8] = ["Original", "Vívido", "Dramático", "Quente", "Frio", "Mono", "Prata", "Noir"];
 
 #[derive(Clone)]
@@ -127,6 +128,7 @@ struct App {
     tf: HashMap<&'static str, IDWriteTextFormat>,
     col: colecoes::Colecoes,
     pes: pessoas::Pessoas,
+    alb: albuns::Albuns,
 }
 static A: Global<Option<App>> = Global::new(None);
 fn a() -> &'static mut App {
@@ -571,6 +573,8 @@ fn layout() {
             y += colecoes::layout_memorias(a.sb + m, wd, y);
         } else if a.view == pessoas::V_PESSOAS {
             y += pessoas::layout_cartoes(a.sb + m, wd, y);
+        } else if a.view == albuns::V_ALBUNS {
+            y += albuns::layout_cartoes(a.sb + m, wd, y);
         }
     } else if gg && a.show_mode < 2 && !colecoes::ativo() {
         // como no Fotos do Mac: um cartão por ano (ou por mês) com a foto mais recente como capa
@@ -794,6 +798,10 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         if r.bottom < tb - 200.0 || r.top > sz.height + 200.0 {
             continue;
         }
+        if c.card == 5 {
+            albuns::desenhar(&c, r, dark, now);
+            continue;
+        }
         if c.card == 4 {
             pessoas::desenhar(&c, r, dark, now);
             continue;
@@ -819,6 +827,9 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
             let t = if a().scanning { tr("Lendo a biblioteca…") } else { tr("Nenhuma Memória") };
             text(&t, tf("title"), rf(x0, tb, sz.width, sz.height), gray);
         }
+        if a().view == albuns::V_ALBUNS && a().cells.is_empty() {
+            text(&tr("Nenhum Álbum"), tf("title"), rf(x0, tb, sz.width, sz.height), gray);
+        }
         if a().view == pessoas::V_PESSOAS && a().cells.is_empty() {
             let t = if a().scanning { tr("Lendo a biblioteca…") } else { pessoas::estado().unwrap_or_else(|| tr("Nenhuma Pessoa")) };
             text(&t, tf("title"), rf(x0, tb, sz.width, sz.height), gray);
@@ -839,6 +850,8 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
             cf!(tr("%d Fotos, %d Vídeos"), np, nv)
         } else if nv > 0 {
             cf!(tr("%d Vídeos"), nv)
+        } else if np == 1 {
+            tr("1 Foto")
         } else {
             cf!(tr("%d Fotos"), np)
         };
@@ -970,14 +983,35 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         icon_sidebar(pt(190.0, cy), text_c);
         a().gh.push((2, 0, tbtn));
         bar_button(tbtn);
-        let icons = ["\u{E8B9}", "\u{E81C}", "\u{E716}", "\u{E707}", "\u{EB51}", "\u{E823}", "\u{E714}", "\u{E722}"];
-        let order = [0, 5, 7, 6, 1, 2, 4, 3];
-        let ys = [68.0, 100.0, 132.0, 164.0, 228.0, 260.0, 292.0, 324.0];
-        text(&tr("Fixados"), tf("sec"), rf(16.0, 194.0, sb, 210.0), gray);
-        for k in 0..8 {
+        let icons = ["\u{E8B9}", "\u{E81C}", "\u{E716}", "\u{E707}", "\u{E8F1}", "\u{EB51}", "\u{E823}", "\u{E714}", "\u{E722}"];
+        let order = [0, 5, 7, 6, 8, 1, 2, 4, 3];
+        let ys = [68.0, 100.0, 132.0, 164.0, 196.0, 260.0, 292.0, 324.0, 356.0];
+        text(&tr("Fixados"), tf("sec"), rf(16.0, 226.0, sb, 242.0), gray);
+        // Meus Álbuns: os álbuns da pessoa, com o + para criar um
+        let ya = albuns::Y_ALBUNS;
+        text(&tr("Meus Álbuns"), tf("sec"), rf(16.0, ya - 34.0, sb, ya - 18.0), gray);
+        let mais = rf(sb - 38.0, ya - 38.0, sb - 14.0, ya - 14.0);
+        icon_plus(pt((mais.left + mais.right) / 2.0, (mais.top + mais.bottom) / 2.0), gray, 5.0);
+        a().gh.push((24, 0, mais));
+        let aberto = albuns::aberto();
+        for (k, nome) in albuns::nomes().iter().enumerate() {
+            let yy = ya + k as f32 * albuns::LINHA;
+            if yy > sz.height - 10.0 {
+                break;
+            }
+            let r = rf(10.0, yy - 16.0, sb - 10.0, yy + 16.0);
+            let on = aberto.as_deref() == Some(nome.as_str());
+            if on {
+                fill(r, if dark { rgb(255, 255, 255, 0.10) } else { rgb(0, 0, 0, 0.07) }, 9.0);
+            }
+            glyph("\u{EB9F}", rf(26.0, r.top, 48.0, r.bottom), accent);
+            text(nome, tf(if on { "sideb" } else { "side" }), rf(55.0, r.top, r.right - 6.0, r.bottom), text_c);
+            a().gh.push((23, k as i32, r));
+        }
+        for k in 0..9 {
             let v = order[k];
             let r = rf(10.0, ys[k] - 16.0, sb - 10.0, ys[k] + 16.0);
-            let on = v == a().view;
+            let on = v == a().view && !(v == albuns::V_ALBUNS && aberto.is_some());
             if on {
                 fill(r, if dark { rgb(255, 255, 255, 0.10) } else { rgb(0, 0, 0, 0.07) }, 9.0);
             }
@@ -1647,6 +1681,24 @@ fn sidebar_toggle() {
 
 fn click_golden(h: HWND, m: u32, x: f32, y: f32) -> bool {
     let Some(g) = a().gh.iter().find(|g| in_rect(&g.2, x, y)).copied() else { return false };
+    if m == WM_RBUTTONUP && g.0 == 23 {
+        // menu do álbum na barra lateral: Renomear, Apagar
+        unsafe {
+            let s_ = sc();
+            let scr = to_screen(h, (x * s_) as i32, (y * s_) as i32);
+            let Ok(mm) = CreatePopupMenu() else { return true };
+            append_menu(mm, MF_STRING, 1, &tr("Renomear Álbum"));
+            append_menu(mm, MF_STRING, 2, &tr("Apagar Álbum"));
+            let k = TrackPopupMenu(mm, TPM_RETURNCMD | TPM_RIGHTBUTTON, scr.x, scr.y, 0, h, None).0;
+            let _ = DestroyMenu(mm);
+            match k {
+                1 => albuns::pedir_renomear(g.1 as usize, rf(52.0, g.2.top + 4.0, g.2.right - 4.0, g.2.bottom - 4.0)),
+                2 => albuns::confirmar_apagar(g.1 as usize),
+                _ => {}
+            }
+        }
+        return true;
+    }
     if m == WM_RBUTTONUP {
         return true;
     }
@@ -1663,6 +1715,15 @@ fn click_golden(h: HWND, m: u32, x: f32, y: f32) -> bool {
                 colecoes::voltar();
             }
             21 => colecoes::abrir_no_mapas(),
+            23 => {
+                if let Some(n) = albuns::nomes().get(g.1 as usize) {
+                    albuns::abrir(n);
+                }
+            }
+            24 => {
+                albuns::pedir_novo(None);
+                return true;
+            }
             22 => {
                 let Some(centro) = a().col.sub.as_ref().and_then(|s| s.pessoa.clone()) else { return true };
                 let atual = a().col.sub.as_ref().map(|s| s.titulo.clone()).unwrap_or_default();
@@ -1861,6 +1922,11 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     if m == WM_LBUTTONDOWN && card.card == 3 {
                         colecoes::abrir_memoria(card.idx);
                         a().drill_t = GetTickCount64();
+                    } else if m == WM_LBUTTONDOWN && card.card == 5 {
+                        if let Some(n) = albuns::nomes().get(card.idx) {
+                            albuns::abrir(n);
+                        }
+                        a().drill_t = GetTickCount64();
                     } else if m == WM_LBUTTONDOWN && card.card == 4 {
                         colecoes::abrir_pessoa(card.idx);
                         a().drill_t = GetTickCount64();
@@ -1892,6 +1958,22 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     append_menu(mm, MF_STRING, 1, &tr("Abrir"));
                     append_menu(mm, MF_STRING, 2, &if fav { tr("Remover dos Favoritos") } else { tr("Favoritar") });
                     append_menu(mm, MF_STRING, 5, &tr("Copiar"));
+                    // Adicionar ao Álbum: os álbuns e Novo Álbum…
+                    let nomes = albuns::nomes();
+                    if let Ok(sm) = CreatePopupMenu() {
+                        append_menu(sm, MF_STRING, 99, &tr("Novo Álbum…"));
+                        if !nomes.is_empty() {
+                            let _ = AppendMenuW(sm, MF_SEPARATOR, 0, PCWSTR::null());
+                        }
+                        for (k, n) in nomes.iter().enumerate() {
+                            append_menu(sm, MF_STRING, 100 + k, n);
+                        }
+                        append_menu(mm, MF_POPUP, sm.0 as usize, &tr("Adicionar ao Álbum"));
+                    }
+                    let album = albuns::aberto();
+                    if album.is_some() {
+                        append_menu(mm, MF_STRING, 6, &tr("Remover do Álbum"));
+                    }
                     append_menu(mm, MF_STRING, 3, &tr("Mostrar no Finder"));
                     let _ = AppendMenuW(mm, MF_SEPARATOR, 0, PCWSTR::null());
                     append_menu(mm, MF_STRING, 4, &tr("Mover para o Lixo"));
@@ -1903,6 +1985,20 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         3 => mostrar_no_finder(),
                         4 => trash(),
                         5 => copiar(),
+                        6 => {
+                            if let Some(n) = &album {
+                                albuns::remover(n, &sel_path());
+                                a().sel = -1;
+                                albuns::atualizar();
+                            }
+                        }
+                        99 => albuns::pedir_novo(Some(sel_path())),
+                        k if k >= 100 => {
+                            if let Some(n) = nomes.get((k - 100) as usize) {
+                                albuns::adicionar(n, &sel_path());
+                                albuns::atualizar();
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -2007,6 +2103,8 @@ fn main() {
         ("card", f(26.0, b, L, None)),
         ("cardsub", f(13.0, sb_, L, None)),
         ("pname", f(13.0, sb_, C, None)),
+        ("aname", f(13.0, sb_, L, None)),
+        ("albumicon", f(40.0, n, C, Some(&ic))),
     ] {
         t.insert(k, v);
     }

@@ -36,6 +36,8 @@ pub struct Sub {
     pub pos: Option<(f64, f64)>,
     /// centro dos rostos, quando é uma pessoa (para dar nome e achar a pessoa depois de reagrupar)
     pub pessoa: Option<Vec<f32>>,
+    /// nome do álbum, quando é um álbum aberto
+    pub album: Option<String>,
 }
 
 type TileKey = (i32, i32, i32, bool);
@@ -72,7 +74,7 @@ fn c() -> &'static mut Colecoes {
 }
 
 pub fn ativo() -> bool {
-    bar() > 0.0 && (a().view == V_MEMORIAS || a().view == V_LUGARES || a().view == pessoas::V_PESSOAS)
+    bar() > 0.0 && (a().view == V_MEMORIAS || a().view == V_LUGARES || a().view == pessoas::V_PESSOAS || a().view == albuns::V_ALBUNS)
 }
 /// Memórias ou Lugares na tela principal (cartões ou mapa), e não a grade de uma memória
 pub fn principal() -> bool {
@@ -382,7 +384,7 @@ pub fn itens_visao() -> Vec<usize> {
         montar_memorias();
         return Vec::new();
     }
-    if a().view == pessoas::V_PESSOAS {
+    if a().view == pessoas::V_PESSOAS || a().view == albuns::V_ALBUNS {
         return Vec::new();
     }
     let mut v: Vec<usize> = (0..a().all.len()).filter(|&i| c().gps.contains_key(&a().all[i].path)).collect();
@@ -393,7 +395,7 @@ pub fn itens_visao() -> Vec<usize> {
 pub fn abrir_memoria(n: usize) {
     let Some(m) = c().memorias.get(n) else { return };
     let pos = centro(&m.itens);
-    c().sub = Some(Sub { titulo: m.titulo.clone(), itens: m.itens.clone(), geo: None, pos, pessoa: None });
+    c().sub = Some(Sub { titulo: m.titulo.clone(), itens: m.itens.clone(), geo: None, pos, pessoa: None, album: None });
     a().sel = -1;
     filter();
     a().scroll = scroll_start();
@@ -403,7 +405,7 @@ pub fn abrir_memoria(n: usize) {
 pub fn abrir_pessoa(k: usize) {
     let Some(pe) = a().pes.lista.get(k) else { return };
     let titulo = pe.nome.clone();
-    c().sub = Some(Sub { titulo, itens: pe.itens.clone(), geo: None, pos: None, pessoa: Some(pe.centro.clone()) });
+    c().sub = Some(Sub { titulo, itens: pe.itens.clone(), geo: None, pos: None, pessoa: Some(pe.centro.clone()), album: None });
     a().sel = -1;
     filter();
     a().scroll = scroll_start();
@@ -805,7 +807,7 @@ fn abrir_grupo(mut itens: Vec<usize>) {
         Some((la, lo)) => (Some(chave_geo(la, lo)), nome_lugar(la, lo).unwrap_or_else(|| tr("Lugares"))),
         None => (None, tr("Lugares")),
     };
-    c().sub = Some(Sub { titulo, itens, geo, pos, pessoa: None });
+    c().sub = Some(Sub { titulo, itens, geo, pos, pessoa: None, album: None });
     a().sel = -1;
     filter();
     a().scroll = scroll_start();
