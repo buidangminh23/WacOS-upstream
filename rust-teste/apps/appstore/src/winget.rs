@@ -427,6 +427,8 @@ struct Op {
     id: String,
     fonte: String,
     acao: Acao,
+    /// famílias de pacote do app (do catálogo), para desinstalar pelo Windows quando o winget não o acha
+    pfn: Vec<String>,
 }
 static FILA: Mutex<VecDeque<Op>> = Mutex::new(VecDeque::new());
 /// a vez do winget (operações e leitura do estado não rodam juntas)
@@ -436,6 +438,9 @@ static INICIADA: std::sync::Once = std::sync::Once::new();
 static PENDING_CHANGES: AtomicUsize = AtomicUsize::new(0);
 
 pub fn pedir(id: &str, fonte: &str, acao: Acao) {
+    pedir_com_pfn(id, fonte, acao, Vec::new());
+}
+pub fn pedir_com_pfn(id: &str, fonte: &str, acao: Acao, pfn: Vec<String>) {
     INICIADA.call_once(|| {
         std::thread::spawn(|| loop {
             let op = {
@@ -450,7 +455,7 @@ pub fn pedir(id: &str, fonte: &str, acao: Acao) {
         });
     });
     let mut queue = FILA.lock().unwrap();
-    queue.push_back(Op { id: id.into(), fonte: fonte.into(), acao });
+    queue.push_back(Op { id: id.into(), fonte: fonte.into(), acao, pfn });
     PENDING_CHANGES.fetch_add(1, Ordering::AcqRel);
     drop(queue);
     CV.notify_one();
@@ -594,6 +599,12 @@ fn rodar(op: Op) {
         .to_string();
     log.push_str(&txt);
     let _ = fs::write(crate::loja::pasta().join("ultima-operacao.txt"), log.replace('\r', "\n"));
+    // alguns apps da Store (o iCloud, por exemplo) estão instalados mas não aparecem no `winget list`, e o
+    // `winget uninstall` responde 0x8A150014 (nenhum pacote encontrado): remove pela família de pacote, como o Windows
+    if code != 0 && op.acao == Acao::Desinstalar && remover_pacote(&op.pfn) {
+        enviar(Resposta::Fim { id: op.id, acao: op.acao, ok: true, msg: String::new() });
+        return;
+    }
     enviar(Resposta::Fim { id: op.id, acao: op.acao, ok: code == 0, msg });
 }
 
@@ -759,6 +770,26 @@ mod tests {
         assert_eq!(fs::read(uv).unwrap(), b"new uv");
         assert_eq!(fs::read(uvx).unwrap(), b"old uvx");
     }
+}
+
+/// Remove-AppxPackage dos pacotes destas famílias que estiverem instalados; true se nenhum ficou
+fn remover_pacote(pfn: &[String]) -> bool {
+    let fams: Vec<String> = pfn.iter().map(|f| f.to_lowercase()).filter(|f| pacotes().contains(f)).collect();
+    if fams.is_empty() || fams.iter().any(|f| !f.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')) {
+        return false;
+    }
+    let lista = fams.iter().map(|f| format!("'{f}'")).collect::<Vec<_>>().join(",");
+    let cmd = format!("Get-AppxPackage | Where-Object {{ @({lista}) -contains $_.PackageFamilyName.ToLower() }} | Remove-AppxPackage -ErrorAction Stop");
+    let ok = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &cmd])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(SEM_JANELA)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    ok && !fams.iter().any(|f| pacotes().contains(f))
 }
 
 /// tira as sequências de controle do terminal (ESC [ ... letra, ESC ] ... BEL) da saída do ConPTY
