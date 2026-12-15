@@ -28,6 +28,7 @@ mod colecoes;
 mod pessoas;
 mod albuns;
 mod tipos;
+mod lixo;
 
 const WM_SCAN: u32 = WM_APP + 3;
 const WM_THUMB: u32 = WM_APP + 4;
@@ -35,7 +36,7 @@ const WM_THUMB: u32 = WM_APP + 4;
 const WM_MUDOU: u32 = WM_APP + 8;
 const TIMER_RECARGA: usize = 91;
 const HEADH: f32 = 40.0;
-const NAMES: [&str; 10] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos", "Memórias", "Lugares", "Pessoas", "Álbuns", "Tipos de Mídia"];
+const NAMES: [&str; 11] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos", "Memórias", "Lugares", "Pessoas", "Álbuns", "Tipos de Mídia", "Apagados Recentemente"];
 const FILTERS: [&str; 8] = ["Original", "Vívido", "Dramático", "Quente", "Frio", "Mono", "Prata", "Noir"];
 
 #[derive(Clone)]
@@ -46,6 +47,8 @@ struct ItemF {
     shot: bool,
     /// foto com o vídeo de Live Photo (o .mov do mesmo nome, escondido)
     live: bool,
+    /// na Lixeira (Apagados Recentemente): o caminho original; `path` é o arquivo $R
+    lixo: Option<String>,
 }
 struct ThumbData {
     path: String,
@@ -362,7 +365,7 @@ fn scan_dir(dir: &std::path::Path, depth: i32, out: &mut Vec<ItemF>, shots_only:
             continue;
         }
         let time = hora_no_nome(&nome).unwrap_or_else(|| md.last_write_time());
-        out.push(ItemF { path: e.path().to_string_lossy().into_owned(), time, video: vid, shot, live: false });
+        out.push(ItemF { path: e.path().to_string_lossy().into_owned(), time, video: vid, shot, live: false, lixo: None });
     }
 }
 /// A biblioteca exportada do Fotos do iPhone traz o original e a versão editada (`IMG_1234_edited.jpeg`); como no
@@ -481,6 +484,8 @@ fn scan() {
         if pastas.is_empty() && !desk.is_empty() {
             scan_dir(std::path::Path::new(&desk), 6, &mut v, true);
         }
+        let lugares: Vec<String> = if pastas.is_empty() { [pics.clone(), vids.clone(), desk.clone()].into_iter().filter(|s| !s.is_empty()).collect() } else { pastas.clone() };
+        v.extend(lixo::ler(&lugares));
         v.sort_by_key(|i| i.time);
         let ptr = Box::into_raw(Box::new(v));
         if PostMessageW(HWND(h as *mut c_void), WM_SCAN, WPARAM(0), LPARAM(ptr as isize)).is_err() {
@@ -526,13 +531,13 @@ fn filter() {
     a.shown = (0..a.all.len())
         .filter(|&i| {
             let it = &a.all[i];
-            let ok = match a.view {
+            let ok = if a.view == lixo::V_APAGADOS { it.lixo.is_some() } else { it.lixo.is_none() && match a.view {
                 0 => true,
                 1 => a.fav.contains(&it.path),
                 2 => n.saturating_sub(it.time) < month,
                 3 => it.shot,
                 _ => it.video,
-            };
+            } };
             ok && (q.is_empty() || it.path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase().contains(&q))
         })
         .collect();
@@ -1003,9 +1008,9 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         icon_sidebar(pt(190.0, cy), text_c);
         a().gh.push((2, 0, tbtn));
         bar_button(tbtn);
-        let icons = ["\u{E8B9}", "\u{E81C}", "\u{E716}", "\u{E707}", "\u{E8F1}", "\u{E8FD}", "\u{EB51}", "\u{E823}", "\u{E714}", "\u{E722}"];
-        let order = [0, 5, 7, 6, 8, 9, 1, 2, 4, 3];
-        let ys = [68.0, 100.0, 132.0, 164.0, 196.0, 228.0, 292.0, 324.0, 356.0, 388.0];
+        let icons = ["\u{E8B9}", "\u{E81C}", "\u{E716}", "\u{E707}", "\u{E8F1}", "\u{E8FD}", "\u{EB51}", "\u{E823}", "\u{E714}", "\u{E722}", "\u{E74D}"];
+        let order = [0, 5, 7, 6, 8, 9, 1, 2, 4, 3, 10];
+        let ys = [68.0, 100.0, 132.0, 164.0, 196.0, 228.0, 292.0, 324.0, 356.0, 388.0, 420.0];
         text(&tr("Fixados"), tf("sec"), rf(16.0, 258.0, sb, 274.0), gray);
         // Meus Álbuns: os álbuns da pessoa, com o + para criar um
         let ya = albuns::Y_ALBUNS;
@@ -1028,7 +1033,7 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
             text(nome, tf(if on { "sideb" } else { "side" }), rf(55.0, r.top, r.right - 6.0, r.bottom), text_c);
             a().gh.push((23, k as i32, r));
         }
-        for k in 0..10 {
+        for k in 0..11 {
             let v = order[k];
             let r = rf(10.0, ys[k] - 16.0, sb - 10.0, ys[k] + 16.0);
             let on = v == a().view && !(v == albuns::V_ALBUNS && aberto.is_some());
@@ -1460,7 +1465,7 @@ fn edit_save() {
     }
     use std::os::windows::fs::MetadataExt;
     let t = std::fs::metadata(&out).map(|m| m.last_write_time()).unwrap_or(ft_now());
-    a().all.push(ItemF { path: out, time: t, video: false, shot: false, live: false });
+    a().all.push(ItemF { path: out, time: t, video: false, shot: false, live: false, lixo: None });
     filter();
     edit_close();
 }
@@ -1665,6 +1670,10 @@ fn trash() {
     let mut op = SHFILEOPSTRUCTW { hwnd: wnd(), wFunc: FO_DELETE, pFrom: PCWSTR(dbl.as_ptr()), fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION).0 as u16, ..Default::default() };
     if unsafe { SHFileOperationW(&mut op) } == 0 {
         a().all.retain(|i| i.path != p);
+        // aparece em Apagados Recentemente
+        a().recarga = true;
+        a().scanning = true;
+        scan();
     }
     filter();
     invalidate();
@@ -1836,6 +1845,11 @@ fn click_golden(h: HWND, m: u32, x: f32, y: f32) -> bool {
                     let _ = AppendMenuW(mm, MF_SEPARATOR, 0, PCWSTR::null());
                     append_menu(mm, MF_STRING, 6, &if a().sb_hidden { tr("Mostrar Barra Lateral") } else { tr("Ocultar Barra Lateral") });
                     append_menu(mm, MF_STRING, 7, &tr("Atualizar a Biblioteca"));
+                    if a().view == lixo::V_APAGADOS {
+                        let _ = AppendMenuW(mm, MF_SEPARATOR, 0, PCWSTR::null());
+                        append_menu(mm, MF_STRING, 8, &tr("Recuperar Tudo"));
+                        append_menu(mm, MF_STRING, 9, &tr("Apagar Tudo"));
+                    }
                 }
                 let k = TrackPopupMenu(mm, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, scr.x, scr.y, 0, h, None).0;
                 let _ = DestroyMenu(mm);
@@ -1854,6 +1868,8 @@ fn click_golden(h: HWND, m: u32, x: f32, y: f32) -> bool {
                         a().scanning = true;
                         scan();
                     }
+                    8 => lixo::recuperar_tudo(),
+                    9 => lixo::apagar_tudo(),
                     _ => {}
                 }
             }
@@ -2026,6 +2042,19 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     open_sel();
                 } else if m == WM_RBUTTONUP {
                     let scr = to_screen(h, get_x_lparam(l), get_y_lparam(l));
+                    if a().view == lixo::V_APAGADOS {
+                        let Ok(mm) = CreatePopupMenu() else { return LRESULT(0) };
+                        append_menu(mm, MF_STRING, 1, &tr("Recuperar"));
+                        append_menu(mm, MF_STRING, 2, &tr("Apagar Imediatamente"));
+                        let k = TrackPopupMenu(mm, TPM_RETURNCMD | TPM_RIGHTBUTTON, scr.x, scr.y, 0, h, None).0;
+                        let _ = DestroyMenu(mm);
+                        match k {
+                            1 => lixo::recuperar_sel(),
+                            2 => lixo::apagar_sel(),
+                            _ => {}
+                        }
+                        return LRESULT(0);
+                    }
                     let fav = a().fav.contains(&sel_path());
                     let Ok(mm) = CreatePopupMenu() else { return LRESULT(0) };
                     append_menu(mm, MF_STRING, 1, &tr("Abrir"));

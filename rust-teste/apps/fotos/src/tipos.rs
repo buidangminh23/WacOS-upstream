@@ -39,6 +39,9 @@ fn gravacao(i: &ItemF) -> bool {
 }
 /// A foto é do tipo k (índice em NOMES)?
 pub fn tem(i: &ItemF, k: usize) -> bool {
+    if i.lixo.is_some() {
+        return false;
+    }
     let b = || t().bits.get(&i.path).copied().unwrap_or(0);
     match k {
         0 => i.video,
@@ -121,7 +124,7 @@ fn ler(f: &IWICImagingFactory, p: &str) -> u8 {
 /// Depois da varredura: lê o EXIF das fotos novas numa thread
 pub fn iniciar() {
     recalcular();
-    let itens: Vec<(String, u64)> = a().all.iter().filter(|i| !i.video && !i.shot).map(|i| (i.path.clone(), i.time)).collect();
+    let itens: Vec<(String, u64)> = a().all.iter().filter(|i| !i.video && !i.shot && i.lixo.is_none()).map(|i| (i.path.clone(), i.time)).collect();
     let h = wnd().0 as usize;
     std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
