@@ -3481,9 +3481,7 @@ fn gancho_do_toast(pid: u32) {
     if pid == 0 || TOAST_PID.swap(pid, Ordering::Relaxed) == pid {
         return;
     }
-    unsafe {
-        let _ = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_toast), pid, 0, WINEVENT_OUTOFCONTEXT);
-    }
+    crate::win_events::set(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, on_toast, pid, WINEVENT_OUTOFCONTEXT);
     log!("notificações: gancho de posição no processo do toast do Windows (pid {pid})");
 }
 unsafe fn raise_zalo_popup(h: HWND) {
@@ -3600,7 +3598,7 @@ pub fn create(hi: HINSTANCE) -> bool {
             SetTimer(st.bwnd, 7, 30000, None); // avisos do Lembretes e do Calendário
         }
         // o toast do Windows sai da tela assim que aparece (o banner do Mac fica no lugar)
-        let _ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_toast), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        crate::win_events::set(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, on_toast, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         jogo::gancho_posicao(on_toast, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
     std::thread::spawn(|| {

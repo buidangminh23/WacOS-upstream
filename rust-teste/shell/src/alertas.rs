@@ -1595,7 +1595,7 @@ pub fn create(hi: HINSTANCE) -> bool {
             let _ = u2.SetConnectionTimeout(500);
             let _ = u2.SetTransactionTimeout(1000);
         }
-        st.hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+        st.hook = crate::win_events::set(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, on_show, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
     }
     true
 }
@@ -1603,7 +1603,7 @@ pub fn stop() {
     let st = g();
     unsafe {
         if !st.hook.is_invalid() {
-            let _ = UnhookWinEvent(st.hook);
+            crate::win_events::unset(st.hook);
             st.hook = HWINEVENTHOOK::default();
         }
         if !st.target.0.is_null() && IsWindow(st.target).as_bool() {

@@ -2856,7 +2856,7 @@ pub fn create(hi: HINSTANCE) -> bool {
     unsafe {
         SetTimer(st.timer, 1, 1000, None);
         SetTimer(st.timer, 2, 15 * 60 * 1000, None);
-        let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT);
+        crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_foreground, 0, WINEVENT_OUTOFCONTEXT);
     }
     settings_changed(); // guarda o lugar atual do tempo
     fetch();

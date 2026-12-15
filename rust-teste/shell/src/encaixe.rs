@@ -485,7 +485,7 @@ pub fn start() {
             log!("encaixe: o do Windows (encaixe_windows=1)");
         }
         if st.ev.is_invalid() {
-            st.ev = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+            st.ev = crate::win_events::set(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, on_event, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
         }
     }
     log!("encaixe: ligado (encaixe do Windows {} nesta sessão)", if st.turned_off { "desligado" } else { "já estava desligado" });
@@ -494,7 +494,7 @@ pub fn stop() {
     let st = s();
     unsafe {
         if !st.ev.is_invalid() {
-            let _ = UnhookWinEvent(st.ev);
+            crate::win_events::unset(st.ev);
             st.ev = HWINEVENTHOOK::default();
         }
         if st.timer != 0 {

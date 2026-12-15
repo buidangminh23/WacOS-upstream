@@ -245,15 +245,13 @@ pub fn start() {
     }
     unsafe { resgatar_antigas() };
     // CREATE (0x8000) até SHOW (0x8002): pega a janela já ao nascer
-    let h = unsafe { SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
+    let h = crate::win_events::set(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, on_show, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     HOOK.store(h.0 as isize, Ordering::Relaxed);
 }
 pub fn stop() {
     let h = HOOK.swap(0, Ordering::Relaxed);
     if h != 0 {
-        unsafe {
-            let _ = UnhookWinEvent(HWINEVENTHOOK(h as *mut _));
-        }
+        crate::win_events::unset(HWINEVENTHOOK(h as *mut _));
     }
 }
 

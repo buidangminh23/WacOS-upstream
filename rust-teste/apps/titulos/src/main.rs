@@ -27,6 +27,9 @@ mod janelas;
 #[path = "../../../shell/src/jogos.rs"]
 #[allow(dead_code)]
 mod jogos;
+#[path = "../../../shell/src/win_events.rs"]
+#[allow(unused_imports)]
+mod win_events;
 
 /// o pedaço do shell.rs que o janelas.rs usa: pasta, ajustes (só leitura), log e a volta para a thread da janela
 mod shell {
@@ -134,7 +137,7 @@ fn main() {
             log!("janelas_mac=0 no ajustes.txt: nada a fazer");
         }
         janelas::start();
-        let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_foreground, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);

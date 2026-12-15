@@ -1039,10 +1039,8 @@ pub fn start() {
     }
     SELF_PID.store(unsafe { GetCurrentProcessId() }, Ordering::Relaxed);
     let u = ui_();
-    unsafe {
-        u.hook = SetWinEventHook(EVENT_SYSTEM_DIALOGSTART, EVENT_SYSTEM_DIALOGSTART, None, Some(on_dialog), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
-        u.obj_hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_dialog), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
-    }
+    u.hook = crate::win_events::set(EVENT_SYSTEM_DIALOGSTART, EVENT_SYSTEM_DIALOGSTART, on_dialog, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+    u.obj_hook = crate::win_events::set(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, on_dialog, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
     log!("diálogos por fora: {}", if u.hook.is_invalid() { "falhou" } else { "ok" });
     // janelas de abrir/salvar que já estavam abertas (abertas enquanto o Shell reiniciava, ou deixadas fora da tela por
     // um Shell que caiu no meio): o Finder atende agora
@@ -1062,13 +1060,11 @@ pub fn start() {
 pub fn stop() {
     STOPPING.store(true, Ordering::SeqCst);
     let u = ui_();
-    unsafe {
-        if !u.hook.is_invalid() {
-            let _ = UnhookWinEvent(u.hook);
-        }
-        if !u.obj_hook.is_invalid() {
-            let _ = UnhookWinEvent(u.obj_hook);
-        }
+    if !u.hook.is_invalid() {
+        crate::win_events::unset(u.hook);
+    }
+    if !u.obj_hook.is_invalid() {
+        crate::win_events::unset(u.obj_hook);
     }
     u.hook = HWINEVENTHOOK::default();
     u.obj_hook = HWINEVENTHOOK::default();

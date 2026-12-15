@@ -1065,10 +1065,10 @@ fn start_hooks() {
             let _ = PostThreadMessageW(t, WM_HOOK_ON, WPARAM(0), LPARAM(0));
         }
         if st.create_hook.is_invalid() {
-            st.create_hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, None, Some(on_create), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            st.create_hook = crate::win_events::set(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, on_create, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
         if st.focus_hook.is_invalid() {
-            st.focus_hook = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, None, Some(on_focus), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            st.focus_hook = crate::win_events::set(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, on_focus, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         }
     }
 }
@@ -1081,7 +1081,7 @@ fn stop_hooks() {
         }
         for hk in [&mut st.focus_hook, &mut st.create_hook] {
             if !hk.is_invalid() {
-                let _ = UnhookWinEvent(*hk);
+                crate::win_events::unset(*hk);
                 *hk = HWINEVENTHOOK::default();
             }
         }
@@ -1425,7 +1425,7 @@ pub fn start() {
         st.host = CreateWindowExW(WINDOW_EX_STYLE(0), w!("ShellMenusHost"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, HWND_MESSAGE, None, hi, None).unwrap_or_default();
         HOST.store(st.host.0 as isize, Ordering::Relaxed);
         std::thread::spawn(hook_thread);
-        st.menu_hook = SetWinEventHook(EVENT_SYSTEM_MENUSTART, EVENT_SYSTEM_MENUPOPUPEND, None, Some(on_menu), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        st.menu_hook = crate::win_events::set(EVENT_SYSTEM_MENUSTART, EVENT_SYSTEM_MENUPOPUPEND, on_menu, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
     log!("menus do Windows: interceptando ({})", if st.menu_hook.is_invalid() { "falhou" } else { "ok" });
 }
@@ -1433,9 +1433,7 @@ pub fn stop() {
     close_all(false);
     let st = s();
     if !st.menu_hook.is_invalid() {
-        unsafe {
-            let _ = UnhookWinEvent(st.menu_hook);
-        }
+        crate::win_events::unset(st.menu_hook);
         st.menu_hook = HWINEVENTHOOK::default();
     }
 }

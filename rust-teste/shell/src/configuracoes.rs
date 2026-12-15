@@ -49,12 +49,10 @@ pub fn desvia(uri: &str) -> bool {
 }
 
 pub fn iniciar() {
-    unsafe {
-        let _ = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(na_frente), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        // aberto por um processo de fundo, o Configurações nem sempre vem para a frente (teste ao vivo, 05/12/2026):
-        // a janela aparecendo também conta
-        let _ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(na_frente), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-    }
+    crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, na_frente, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+    // aberto por um processo de fundo, o Configurações nem sempre vem para a frente (teste ao vivo, 05/12/2026):
+    // a janela aparecendo também conta
+    crate::win_events::set(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, na_frente, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 }
 
 fn classe(h: HWND) -> String {
