@@ -25,6 +25,7 @@ use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
 mod colecoes;
+mod pessoas;
 
 const WM_SCAN: u32 = WM_APP + 3;
 const WM_THUMB: u32 = WM_APP + 4;
@@ -32,7 +33,7 @@ const WM_THUMB: u32 = WM_APP + 4;
 const WM_MUDOU: u32 = WM_APP + 8;
 const TIMER_RECARGA: usize = 91;
 const HEADH: f32 = 40.0;
-const NAMES: [&str; 7] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos", "Memórias", "Lugares"];
+const NAMES: [&str; 8] = ["Biblioteca", "Favoritos", "Recentes", "Capturas de Tela", "Vídeos", "Memórias", "Lugares", "Pessoas"];
 const FILTERS: [&str; 8] = ["Original", "Vívido", "Dramático", "Quente", "Frio", "Mono", "Prata", "Noir"];
 
 #[derive(Clone)]
@@ -125,6 +126,7 @@ struct App {
     ed: Editor,
     tf: HashMap<&'static str, IDWriteTextFormat>,
     col: colecoes::Colecoes,
+    pes: pessoas::Pessoas,
 }
 static A: Global<Option<App>> = Global::new(None);
 fn a() -> &'static mut App {
@@ -256,6 +258,16 @@ fn thumb_worker(q: Arc<(Mutex<VecDeque<String>>, Condvar)>, h: usize, px: i32) {
             }
             g.pop_back().unwrap()
         };
+        if p.starts_with(pessoas::FACE) {
+            let img = pessoas::recorte(&p, (px * 2).max(240) as u32);
+            let ptr = Box::into_raw(Box::new(ThumbData { path: p, img }));
+            unsafe {
+                if PostMessageW(HWND(h as *mut c_void), WM_THUMB, WPARAM(0), LPARAM(ptr as isize)).is_err() {
+                    drop(Box::from_raw(ptr));
+                }
+            }
+            continue;
+        }
         let (file, px) = match p.strip_prefix(BIG) {
             Some(f) => (f.to_string(), px * 5 / 2),
             None => (p.clone(), px),
@@ -557,6 +569,8 @@ fn layout() {
     if colecoes::principal() {
         if a.view == colecoes::V_MEMORIAS {
             y += colecoes::layout_memorias(a.sb + m, wd, y);
+        } else if a.view == pessoas::V_PESSOAS {
+            y += pessoas::layout_cartoes(a.sb + m, wd, y);
         }
     } else if gg && a.show_mode < 2 && !colecoes::ativo() {
         // como no Fotos do Mac: um cartão por ano (ou por mês) com a foto mais recente como capa
@@ -780,6 +794,10 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         if r.bottom < tb - 200.0 || r.top > sz.height + 200.0 {
             continue;
         }
+        if c.card == 4 {
+            pessoas::desenhar(&c, r, dark, now);
+            continue;
+        }
         if c.card > 0 {
             draw_card(&c, r, dark, now);
             continue;
@@ -799,6 +817,10 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
     if colecoes::principal() {
         if a().view == colecoes::V_MEMORIAS && a().cells.is_empty() {
             let t = if a().scanning { tr("Lendo a biblioteca…") } else { tr("Nenhuma Memória") };
+            text(&t, tf("title"), rf(x0, tb, sz.width, sz.height), gray);
+        }
+        if a().view == pessoas::V_PESSOAS && a().cells.is_empty() {
+            let t = if a().scanning { tr("Lendo a biblioteca…") } else { pessoas::estado().unwrap_or_else(|| tr("Nenhuma Pessoa")) };
             text(&t, tf("title"), rf(x0, tb, sz.width, sz.height), gray);
         }
     } else if a().shown.is_empty() {
@@ -842,7 +864,22 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         }
         None => tr(NAMES[a().view as usize]),
     };
-    text(&titulo, tf("titleg"), rf(tx, 10.0, tx + 300.0, 29.0), text_c);
+    if a().col.sub.as_ref().is_some_and(|s| s.pessoa.is_some()) {
+        // pessoa aberta: o título é o nome; clicar nele dá (ou troca) o nome, como o "Adicionar Nome" do Mac
+        let (t, c) = if titulo.is_empty() { (tr("Adicionar Nome"), accent) } else { (titulo.clone(), text_c) };
+        text(&t, tf("titleg"), rf(tx, 10.0, tx + 300.0, 29.0), c);
+        let w_ = text_w(tf("titleg"), &t).min(300.0);
+        let rt_ = rf(tx - 4.0, 8.0, tx + w_ + 8.0, 31.0);
+        bar_button(rt_);
+        a().gh.push((22, 0, rt_));
+    } else {
+        text(&titulo, tf("titleg"), rf(tx, 10.0, tx + 300.0, 29.0), text_c);
+    }
+    if a().view == pessoas::V_PESSOAS && a().col.sub.is_none() {
+        if let Some(e) = pessoas::estado() {
+            text(&e, tf("small"), rf(tx, 27.0, tx + 320.0, 42.0), gray);
+        }
+    }
     if let (Some(&f), Some(&l)) = (a().shown.first(), a().shown.last()) {
         let (t0, t1) = (a().all[f].time.min(a().all[l].time), a().all[f].time.max(a().all[l].time));
         let fmt = |t: u64| idioma::date(&st_local(t), idioma::D_SHORT);
@@ -933,11 +970,11 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         icon_sidebar(pt(190.0, cy), text_c);
         a().gh.push((2, 0, tbtn));
         bar_button(tbtn);
-        let icons = ["\u{E8B9}", "\u{E81C}", "\u{E707}", "\u{EB51}", "\u{E823}", "\u{E714}", "\u{E722}"];
-        let order = [0, 5, 6, 1, 2, 4, 3];
-        let ys = [68.0, 100.0, 132.0, 196.0, 228.0, 260.0, 292.0];
-        text(&tr("Fixados"), tf("sec"), rf(16.0, 162.0, sb, 178.0), gray);
-        for k in 0..7 {
+        let icons = ["\u{E8B9}", "\u{E81C}", "\u{E716}", "\u{E707}", "\u{EB51}", "\u{E823}", "\u{E714}", "\u{E722}"];
+        let order = [0, 5, 7, 6, 1, 2, 4, 3];
+        let ys = [68.0, 100.0, 132.0, 164.0, 228.0, 260.0, 292.0, 324.0];
+        text(&tr("Fixados"), tf("sec"), rf(16.0, 194.0, sb, 210.0), gray);
+        for k in 0..8 {
             let v = order[k];
             let r = rf(10.0, ys[k] - 16.0, sb - 10.0, ys[k] + 16.0);
             let on = v == a().view;
@@ -1626,6 +1663,22 @@ fn click_golden(h: HWND, m: u32, x: f32, y: f32) -> bool {
                 colecoes::voltar();
             }
             21 => colecoes::abrir_no_mapas(),
+            22 => {
+                let Some(centro) = a().col.sub.as_ref().and_then(|s| s.pessoa.clone()) else { return true };
+                let atual = a().col.sub.as_ref().map(|s| s.titulo.clone()).unwrap_or_default();
+                field_open(rf(g.2.left, g.2.top, g.2.left + 260.0, g.2.bottom), &atual, 15.0, true, move |q, key| {
+                    if key != VK_ESCAPE.0 as i32 {
+                        pessoas::nomear(&centro, &q);
+                        colecoes::atualizar_sub_pessoa();
+                        if let Some(s) = &mut a().col.sub {
+                            s.titulo = q.trim().to_string();
+                        }
+                        filter();
+                    }
+                    invalidate();
+                });
+                return true;
+            }
             2 => sidebar_toggle(),
             3 if colecoes::principal() && a().view == colecoes::V_LUGARES => colecoes::zoom_mapa(-1, None),
             4 if colecoes::principal() && a().view == colecoes::V_LUGARES => colecoes::zoom_mapa(1, None),
@@ -1713,6 +1766,7 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 a().all = *Box::from_raw(l.0 as *mut Vec<ItemF>);
                 a().scanning = false;
                 colecoes::iniciar_gps();
+                pessoas::iniciar();
                 filter();
                 if manter {
                     a().sel = a().shown.iter().position(|&i| a().all[i].path == sel).map_or(-1, |k| k as i32);
@@ -1740,6 +1794,10 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     t.px = Some(img);
                     invalidate();
                 }
+            }
+            pessoas::WM_ROSTOS => {
+                pessoas::aviso(*Box::from_raw(l.0 as *mut pessoas::Aviso));
+                invalidate();
             }
             colecoes::WM_GPS => {
                 colecoes::gps_chegou(*Box::from_raw(l.0 as *mut HashMap<String, (f64, f64)>));
@@ -1802,6 +1860,9 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if let Some(card) = a().cells.iter().find(|c| c.card > 0 && in_rect(&c.r, x, y + a().scroll)).copied() {
                     if m == WM_LBUTTONDOWN && card.card == 3 {
                         colecoes::abrir_memoria(card.idx);
+                        a().drill_t = GetTickCount64();
+                    } else if m == WM_LBUTTONDOWN && card.card == 4 {
+                        colecoes::abrir_pessoa(card.idx);
                         a().drill_t = GetTickCount64();
                     } else if m == WM_LBUTTONDOWN {
                         // Anos -> Meses daquele ano; Meses -> Todas as Fotos naquele mês
@@ -1912,6 +1973,11 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("--teste-rostos") {
+        pessoas::teste(&args[2..]);
+        return;
+    }
     if !app2d::init() {
         std::process::exit(1);
     }
@@ -1940,6 +2006,7 @@ fn main() {
         ("footb", f(12.0, b, C, None)),
         ("card", f(26.0, b, L, None)),
         ("cardsub", f(13.0, sb_, L, None)),
+        ("pname", f(13.0, sb_, C, None)),
     ] {
         t.insert(k, v);
     }
