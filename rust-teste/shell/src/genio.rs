@@ -1723,7 +1723,7 @@ pub fn create(hi: HINSTANCE) -> bool {
             COMP_INICIADO.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         LIGADO.store(true, std::sync::atomic::Ordering::Relaxed);
-        st.hook = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, None, Some(on_minimize), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+        st.hook = crate::win_events::set(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, on_minimize, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
     }
     log!("gênio: ligado (animação do Windows {})", if st.changed_anim { "desligada nesta sessão" } else { "já estava desligada" });
     true
@@ -1731,11 +1731,9 @@ pub fn create(hi: HINSTANCE) -> bool {
 pub fn stop() {
     LIGADO.store(false, std::sync::atomic::Ordering::Relaxed);
     let st = s();
-    unsafe {
-        if !st.hook.is_invalid() {
-            let _ = UnhookWinEvent(st.hook);
-            st.hook = HWINEVENTHOOK::default();
-        }
+    if !st.hook.is_invalid() {
+        crate::win_events::unset(st.hook);
+        st.hook = HWINEVENTHOOK::default();
     }
     if st.running {
         if c().active {

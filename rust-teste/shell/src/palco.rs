@@ -2103,8 +2103,8 @@ fn turn_on() {
         *v = 0;
     }
     unsafe {
-        st.hook_frente = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(na_frente), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        st.hook_obj = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, None, Some(no_objeto), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        st.hook_frente = crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, na_frente, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        st.hook_obj = crate::win_events::set(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, no_objeto, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         SetTimer(st.strip, T_REFRESH, 650, None);
         SetTimer(st.strip, T_BORDA, 33, None);
     }
@@ -2129,15 +2129,13 @@ fn turn_off() {
     st.mov.clear();
     st.sobe_t0 = 0.0;
     palco_gpu::free_all();
-    unsafe {
-        if !st.hook_frente.is_invalid() {
-            let _ = UnhookWinEvent(st.hook_frente);
-            st.hook_frente = HWINEVENTHOOK::default();
-        }
-        if !st.hook_obj.is_invalid() {
-            let _ = UnhookWinEvent(st.hook_obj);
-            st.hook_obj = HWINEVENTHOOK::default();
-        }
+    if !st.hook_frente.is_invalid() {
+        crate::win_events::unset(st.hook_frente);
+        st.hook_frente = HWINEVENTHOOK::default();
+    }
+    if !st.hook_obj.is_invalid() {
+        crate::win_events::unset(st.hook_obj);
+        st.hook_obj = HWINEVENTHOOK::default();
     }
     clear_thumbs();
     st.icons.clear();

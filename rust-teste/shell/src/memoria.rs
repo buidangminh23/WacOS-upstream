@@ -54,6 +54,7 @@ struct Nap {
 struct S {
     procs: HashMap<u32, Nap>,
     ev: HWINEVENTHOOK,
+    ev_restore: HWINEVENTHOOK,
     level: i32,
     last_force_quit: u32,
     /// a última limpeza por pressão (GetTickCount | 1; 0 = nenhuma)
@@ -736,7 +737,9 @@ pub fn start() {
         st.level = comum::pressao::medir().nivel;
         protege_shell();
         SetTimer(None, T_MEM, 2000, Some(tick));
-        st.ev = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        st.ev = crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_event, 0, flags);
+        st.ev_restore = crate::win_events::set(EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND, on_event, 0, flags);
     }
     log!("memoria: ligado (pressão {}; soneca de apps {})", nome_nivel(st.level), if nap_on() { "ligada" } else { "desligada" });
 }
@@ -746,10 +749,10 @@ pub fn stop() {
         stop.store(true, Ordering::Relaxed);
     }
     st.nap_rx = None;
-    unsafe {
-        if !st.ev.is_invalid() {
-            let _ = UnhookWinEvent(st.ev);
-            st.ev = HWINEVENTHOOK::default();
+    for ev in [&mut st.ev, &mut st.ev_restore] {
+        if !ev.is_invalid() {
+            crate::win_events::unset(*ev);
+            *ev = HWINEVENTHOOK::default();
         }
     }
     let mut restored = 0;

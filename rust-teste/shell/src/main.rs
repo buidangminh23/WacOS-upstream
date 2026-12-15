@@ -107,6 +107,7 @@ mod ui;
 mod vidro;
 mod voz;
 mod widgets;
+mod win_events;
 
 /// Pânico: com `panic = "abort"` o Shell some com 0xc0000409 e nada no log (#440). Antes de encerrar, grava a mensagem,
 /// o lugar e a pilha em bin\panico.log (direto no disco: o shell.log é gravado por outra thread e não daria tempo).

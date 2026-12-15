@@ -2162,15 +2162,14 @@ unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibili
     SetTimer(None, 0, 100, Some(vigia_abriu));
 }
 pub fn espera_abrir() {
-    use comum::windows::Win32::UI::Accessibility::SetWinEventHook;
     ABRINDO.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
     if ABRINDO_EV.load(Ordering::Relaxed) == 0 {
-        let ev = unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(abriu_janela), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()) };
+        let ev = crate::win_events::set(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, abriu_janela, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
         ABRINDO_EV.store(ev.0 as isize, Ordering::Relaxed);
         // os apps com a animação de abrir (Terminal, Calculadora, Monitor...) aparecem escondidos (DWMWA_CLOAK) e só
         // depois descobrem: no EVENT_OBJECT_SHOW a janela ainda está escondida e o is_taskbar_window recusa. Sem ouvir o
         // EVENT_OBJECT_UNCLOAKED, o app aberto pelo Dock ou pelo Spotlight ficava atrás da janela da frente
-        unsafe { SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(abriu_janela), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()) };
+        crate::win_events::set(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, abriu_janela, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
     }
 }
 /// Cancel the launch focus request when the user explicitly switches apps.

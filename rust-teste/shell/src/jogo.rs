@@ -162,29 +162,27 @@ unsafe extern "system" fn on_game_location(_: HWINEVENTHOOK, _: u32, h: HWND, ob
 
 fn ganchos(on: bool) {
     let st = s();
-    unsafe {
-        if !st.posicao.is_invalid() {
-            let _ = UnhookWinEvent(st.posicao);
-            st.posicao = HWINEVENTHOOK::default();
-        }
-        if shell::foto() {
-            return;
-        }
-        if !on {
-            let pid = GAME_PID.load(Ordering::Relaxed);
-            if pid != 0 {
-                st.posicao = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_game_location), pid, 0, WINEVENT_OUTOFCONTEXT);
-            }
-            return;
-        }
-        if st.ganchos.is_empty() {
-            return;
-        }
-        // todos dispensam as janelas do próprio Shell (o normal): o Windows já filtra
-        let todos = st.ganchos.iter().all(|g| g.1 & WINEVENT_SKIPOWNPROCESS != 0);
-        st.posicao_flags = WINEVENT_OUTOFCONTEXT | if todos { WINEVENT_SKIPOWNPROCESS } else { 0 };
-        st.posicao = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(posicao), 0, 0, st.posicao_flags);
+    if !st.posicao.is_invalid() {
+        crate::win_events::unset(st.posicao);
+        st.posicao = HWINEVENTHOOK::default();
     }
+    if shell::foto() {
+        return;
+    }
+    if !on {
+        let pid = GAME_PID.load(Ordering::Relaxed);
+        if pid != 0 {
+            st.posicao = crate::win_events::set(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, on_game_location, pid, WINEVENT_OUTOFCONTEXT);
+        }
+        return;
+    }
+    if st.ganchos.is_empty() {
+        return;
+    }
+    // todos dispensam as janelas do próprio Shell (o normal): o Windows já filtra
+    let todos = st.ganchos.iter().all(|g| g.1 & WINEVENT_SKIPOWNPROCESS != 0);
+    st.posicao_flags = WINEVENT_OUTOFCONTEXT | if todos { WINEVENT_SKIPOWNPROCESS } else { 0 };
+    st.posicao = crate::win_events::set(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, posicao, 0, st.posicao_flags);
 }
 fn eco(on: bool) {
     unsafe {
@@ -302,7 +300,7 @@ pub fn reload() {
 pub fn foreground(h: HWND) {
     check(h, false);
 }
-/// no lugar de SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE...): o mesmo gancho, que sai durante o modo jogo
+/// no lugar de win_events::set(EVENT_OBJECT_LOCATIONCHANGE...): o mesmo gancho, que sai durante o modo jogo
 pub fn gancho_posicao(f: PosFn, flags: u32) {
     s().ganchos.push((f, flags));
     ganchos(!ativo());

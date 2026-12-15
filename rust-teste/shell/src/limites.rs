@@ -308,10 +308,10 @@ pub fn start() {
     unsafe {
         let f = WINEVENT_OUTOFCONTEXT | shell::sem_proprio();
         if st.hook_move.is_invalid() {
-            st.hook_move = SetWinEventHook(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, None, Some(on_move_end), 0, 0, f);
+            st.hook_move = crate::win_events::set(EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, on_move_end, 0, f);
         }
         if st.hook_show.is_invalid() {
-            st.hook_show = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, f);
+            st.hook_show = crate::win_events::set(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, on_show, 0, f);
         }
         // as que já estavam abertas (Shell reiniciado)
         let _ = EnumWindows(Some(enum_inicio), LPARAM(0));
@@ -322,11 +322,11 @@ pub fn stop() {
     let st = s();
     unsafe {
         if !st.hook_move.is_invalid() {
-            let _ = UnhookWinEvent(st.hook_move);
+            crate::win_events::unset(st.hook_move);
             st.hook_move = HWINEVENTHOOK::default();
         }
         if !st.hook_show.is_invalid() {
-            let _ = UnhookWinEvent(st.hook_show);
+            crate::win_events::unset(st.hook_show);
             st.hook_show = HWINEVENTHOOK::default();
         }
         if st.timer != 0 {
