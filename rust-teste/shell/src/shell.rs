@@ -447,6 +447,16 @@ pub fn abrir(verb: Option<&str>, file: &str, args: &str, dir: &str, show: SHOW_W
         }
     });
 }
+pub fn spawn_own_process(args: Vec<String>, on_error: impl FnOnce(std::io::Error) + Send + 'static) {
+    use std::os::windows::process::CommandExt;
+    let Ok(exe) = std::env::current_exe() else { return };
+    std::thread::spawn(move || {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Err(e) = std::process::Command::new(&exe).args(&args).creation_flags(CREATE_NO_WINDOW).spawn() {
+            on_error(e);
+        }
+    });
+}
 pub fn abrir_simples(file: &str, args: &str) {
     abrir(Some("open"), file, args, "", SW_SHOWNORMAL);
 }

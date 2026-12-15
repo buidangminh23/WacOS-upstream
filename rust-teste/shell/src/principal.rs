@@ -1155,11 +1155,9 @@ unsafe fn abre_vigia_teclado(v: HWND) {
         }
         Err(_) => log_fora("teclado: sem o evento de fim do vigia do teclado (ele sai com o Shell)".into()),
     }
-    let Ok(exe) = std::env::current_exe() else { return };
-    use std::os::windows::process::CommandExt;
-    if let Err(e) = std::process::Command::new(&exe).arg("--teclado-vigia").arg(pid.to_string()).arg((v.0 as usize).to_string()).creation_flags(0x0800_0000).spawn() {
+    shell::spawn_own_process(vec!["--teclado-vigia".into(), pid.to_string(), (v.0 as usize).to_string()], |e| {
         log_fora(format!("teclado: sem o vigia do gancho (--teclado-vigia não abriu: {e})"));
-    }
+    });
 }
 fn args_vigia_teclado(args: &[String]) -> Option<(u32, usize)> {
     let i = args.iter().position(|a| a == "--teclado-vigia")?;
@@ -2292,41 +2290,41 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             }
         };
         // A instância nova espera este PID e o mutex; só confirmamos a saída após ela sobreviver à janela de falha inicial.
-        match std::process::Command::new(&exe).arg("--depois-de").arg(GetCurrentProcessId().to_string()).current_dir(shell::dir()).spawn() {
-            Ok(mut child) => {
-                let janela = h.0 as isize;
-                let pronto = reg_msg("ShellReiniciarConfirmado");
-                std::thread::spawn(move || {
-                    let inicio = std::time::Instant::now();
-                    loop {
-                        match child.try_wait() {
-                            // Ex.: SequoiaShell.exe migrando para WacOSShell.exe e saindo com código 0 logo em seguida.
-                            Ok(Some(status)) if status.success() => break,
-                            Ok(Some(status)) => {
-                                REINICIO_PENDENTE.store(false, Ordering::Release);
-                                log!("reiniciar: o Shell novo terminou antes da troca (código {})", status.code().unwrap_or(-1));
-                                return;
-                            }
-                            Err(e) => {
-                                REINICIO_PENDENTE.store(false, Ordering::Release);
-                                log!("reiniciar: não foi possível verificar o Shell novo ({e})");
-                                return;
-                            }
-                            Ok(None) if inicio.elapsed() >= std::time::Duration::from_secs(2) => break,
-                            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-                        }
-                    }
-                    if unsafe { PostMessageW(HWND(janela as *mut _), pronto, WPARAM(0), LPARAM(0)) }.is_err() {
+        let janela = h.0 as isize;
+        let pronto = reg_msg("ShellReiniciarConfirmado");
+        std::thread::spawn(move || {
+            let mut child = match std::process::Command::new(&exe).arg("--depois-de").arg(std::process::id().to_string()).current_dir(shell::dir()).spawn() {
+                Ok(child) => child,
+                Err(e) => {
+                    REINICIO_PENDENTE.store(false, Ordering::Release);
+                    log!("reiniciar: não abriu o Shell novo ({e}); mantendo o Shell atual");
+                    return;
+                }
+            };
+            let inicio = std::time::Instant::now();
+            loop {
+                match child.try_wait() {
+                    // Ex.: SequoiaShell.exe migrando para WacOSShell.exe e saindo com código 0 logo em seguida.
+                    Ok(Some(status)) if status.success() => break,
+                    Ok(Some(status)) => {
                         REINICIO_PENDENTE.store(false, Ordering::Release);
-                        log!("reiniciar: não foi possível confirmar a troca; o Shell atual continua aberto");
+                        log!("reiniciar: o Shell novo terminou antes da troca (código {})", status.code().unwrap_or(-1));
+                        return;
                     }
-                });
+                    Err(e) => {
+                        REINICIO_PENDENTE.store(false, Ordering::Release);
+                        log!("reiniciar: não foi possível verificar o Shell novo ({e})");
+                        return;
+                    }
+                    Ok(None) if inicio.elapsed() >= std::time::Duration::from_secs(2) => break,
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                }
             }
-            Err(e) => {
+            if unsafe { PostMessageW(HWND(janela as *mut _), pronto, WPARAM(0), LPARAM(0)) }.is_err() {
                 REINICIO_PENDENTE.store(false, Ordering::Release);
-                log!("reiniciar: não abriu o Shell novo ({e}); mantendo o Shell atual");
+                log!("reiniciar: não foi possível confirmar a troca; o Shell atual continua aberto");
             }
-        }
+        });
         return LRESULT(0);
     }
     if m == reg_msg("ShellReiniciarConfirmado") {
