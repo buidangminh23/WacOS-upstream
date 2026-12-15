@@ -682,7 +682,9 @@ pub fn window_module() -> Option<HMODULE> {
         std::thread::spawn(|| {
             let copy = own_copy(DLL_WINDOW, "WacOSWindow");
             if !copy.is_empty() {
+                let image = validated_image(&copy);
                 MODULE.store(load(&copy).0 as isize, Ordering::Release);
+                drop(image);
             }
             LOADING.store(false, Ordering::Release);
         });
