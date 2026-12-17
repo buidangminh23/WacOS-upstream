@@ -900,8 +900,7 @@ unsafe fn agentes_fechada(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, wi
         draw_claude_fechada(dc, br, wing_l, wing_r, cy, closed_h);
         return;
     }
-    let travel = s().stage.travel;
-    let paired = tipos.len() == 2 && vivas.len() == 2 && travel == 0.0 && tipos.iter().all(|v| v.activity == Activity::Working);
+    let paired = tipos.len() == 2 && vivas.len() == 2 && tipos.iter().all(|v| v.activity == Activity::Working);
     let cue = t.filter(|_| paired).map(|ms| AgentCue::at(ms / 1000.0, true)).unwrap_or_default();
     let exchange = matches!(cue.act, AgentAct::Rally | AgentAct::Heart | AgentAct::Duet | AgentAct::Finale);
     let gap = match cue.act {
@@ -914,14 +913,9 @@ unsafe fn agentes_fechada(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, wi
         let w = agente_largura(v.codex, p);
         let gesture = if paired { Gesto::Paired(index == 1) } else { Gesto::Trabalha };
         let cx = x + w / 2.0;
-        if travel < 0.96 {
-            let unit = p * (1.0 - travel);
-            session_mascot(dc, br, v, cx, cy + 5.0 * unit, unit, t, gesture);
-        }
+        session_mascot(dc, br, v, cx, cy + 5.0 * p, p, t, gesture);
         let mark = v.activity != Activity::Working && (vivas.len() <= 2 || matches!(v.activity, Activity::Asking | Activity::Approval));
-        if travel > 0.0 {
-            activity_mark(dc, br, pt(cx, cy), v.activity, activity_clock(v, t), travel * 1.45, v.codex);
-        } else if mark {
+        if mark {
             activity_mark(dc, br, pt(x + w + 5.2, cy), v.activity, activity_clock(v, t), 1.06, v.codex);
         }
         if mark { x += 9.5; }

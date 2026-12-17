@@ -233,6 +233,9 @@ unsafe fn activity_mark(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, at: P
     }
 }
 
+include!("ilha_suits.rs");
+include!("ilha_team.rs");
+
 unsafe fn session_mascot(
     dc: &ID2D1DeviceContext,
     br: &ID2D1SolidColorBrush,
@@ -243,6 +246,14 @@ unsafe fn session_mascot(
     time: Option<f64>,
     gesture: Gesto,
 ) {
+    if gesture == Gesto::Trabalha || (matches!(gesture, Gesto::Paired(_)) && pag().suit_choice.is_some()) {
+        if let Some((suit, phase)) = session_suit(time, v.activity, pag().suit_choice, v.codex) {
+            let unit = if v.codex { 0.74 } else { 0.81 };
+            let center = pt(cx, base - (if v.codex { 5.0 } else { 4.14 } + 0.32 * (phase * 2.0).sin()) * p);
+            suit_mascot(dc, br, center, p * unit, v.codex, suit, phase, false);
+            return;
+        }
+    }
     if v.activity == Activity::Working && time.is_some() {
         let offset = if gesture == Gesto::Trabalha { agente_hash(&v.id) } else { 0.0 };
         agente_mascote(dc, br, v.codex, cx, base, p, gesture, time, offset);
@@ -268,17 +279,17 @@ enum Excursion {
     Zip,
     Bounce,
     Parade(Clawd),
+    Hero(usize),
+    Team(usize),
 }
 
+const SCENE_MS: f64 = 5400.0;
+const SUITS_PER_SET: usize = 5;
+
 impl Excursion {
-    fn at(elapsed: f64, preview: bool) -> Option<(Self, f32, u32)> {
+    fn classic(index: usize) -> Self {
         use Excursion::*;
-        let spacing = if preview { 6.0 } else { 16.0 };
-        let time = elapsed - if preview { 0.0 } else { 2.6 };
-        if time < 0.0 {
-            return None;
-        }
-        let scene = match (time / spacing) as usize % 16 {
+        match index % 16 {
             0 | 6 | 12 => Swing,
             1 | 8 | 14 => Lap,
             2 => Zip,
@@ -291,13 +302,58 @@ impl Excursion {
             11 => Parade(Clawd::Trumpet),
             13 => Parade(Clawd::Voyage),
             _ => Parade(Clawd::Peek),
-        };
-        let ms = (time % spacing * 1000.0) as u32;
-        let duration = match scene {
-            Parade(clip) => clip.clip().2.max(3520) + 600,
-            _ => 5400,
-        };
-        (ms < duration).then_some((scene, ms as f32 / duration as f32, ms))
+        }
+    }
+
+    fn at(slot: usize, choice: Option<usize>) -> Self {
+        if let Some(id) = choice {
+            return if slot % 2 == 0 { Self::Hero(id) } else { Self::Team(slot / 2 % TEAM_COUNT) };
+        }
+        let group = slot / (SUITS_PER_SET + 2);
+        match slot % (SUITS_PER_SET + 2) {
+            1 => Self::Team(group % TEAM_COUNT),
+            n if n == SUITS_PER_SET + 1 => Self::classic(group),
+            n => Self::Hero((group * SUITS_PER_SET + n.saturating_sub(1)) % HEROES.len()),
+        }
+    }
+
+    fn costume(index: usize, codex: bool) -> usize {
+        (index + usize::from(codex) * (HEROES.len() / 2)) % HEROES.len()
+    }
+}
+
+#[derive(Default)]
+struct ShowClock {
+    elapsed: f64,
+    last: Option<f64>,
+}
+
+impl ShowClock {
+    fn advance(&mut self, now: f64) -> f64 {
+        if let Some(last) = self.last.replace(now) {
+            self.elapsed += (now - last).clamp(0.0, 250.0);
+        }
+        self.elapsed
+    }
+}
+
+fn outside_enabled() -> bool {
+    let st = s();
+    st.shown
+        && st.claude_on
+        && matches!(st.mode, Mode::Idle | Mode::Claude | Mode::Media | Mode::Timer)
+        && !pag().show_paused
+        && !crate::leve::economia()
+        && !anim::reduce_motion()
+        && !crate::leve::tela_apagada()
+        && !st.cl.vivas.iter().any(|v| activity_priority(v).0)
+}
+
+unsafe fn paint_outside(target: Option<&ID2D1DeviceContext>) {
+    let st = s();
+    let enabled = if st.foto.is_some() { target.is_some() && shell::setting("agent_outside", "0") == "1" } else { outside_enabled() };
+    if !(enabled && !st.running && st.a.x > 0.98 && st.stage.paint(target, st.wnd, shape_rect(), sc())) {
+        st.stage.hide();
     }
 }
 
@@ -307,6 +363,7 @@ struct AgentStage {
     atlas: ClawdAtlas,
     visible: bool,
     travel: f32,
+    clock: ShowClock,
 }
 
 impl AgentStage {
@@ -318,33 +375,33 @@ impl AgentStage {
             self.visible = false;
         }
         self.travel = 0.0;
+        self.clock.last = None;
     }
 
-    unsafe fn paint(&mut self, target: &ID2D1DeviceContext, owner: HWND, bounds: RectF, scale: f32, agents: &[Viva], photo: bool) -> bool {
-        if agents.is_empty() {
-            return false;
+    unsafe fn paint(&mut self, target: Option<&ID2D1DeviceContext>, owner: HWND, bounds: RectF, scale: f32) -> bool {
+        let photo = target.is_some();
+        let choice = pag().suit_choice;
+        let elapsed = if photo { claude_tempo().unwrap_or_default() } else { self.clock.advance(anim::now()) };
+        let mut scene = Excursion::at((elapsed / SCENE_MS) as usize, choice);
+        if photo {
+            if let Ok(i) = shell::setting("agent_duel", "").parse::<usize>() {
+                scene = Excursion::Team(i % TEAM_COUNT);
+            } else if let Some(id) = choice {
+                scene = Excursion::Hero(id);
+            }
         }
-        let preview = photo && shell::setting("agent_outside", "0") == "1";
-        let seconds = if photo {
-            if !preview {
-                return false;
-            }
-            claude_tempo().unwrap_or_default() * 0.001
-        } else {
-            if anim::reduce_motion() || crate::leve::economia() || crate::leve::tela_apagada() {
-                return false;
-            }
-            let Some(start) = agents.iter().map(|v| v.desde_ms).filter(|&t| t > 0).min() else { return false };
-            (claude_agora_ms() - start) as f64 * 0.001
+        let u = (elapsed.rem_euclid(SCENE_MS) / SCENE_MS) as f32;
+        let ms = match scene {
+            Excursion::Parade(clip) => (u * (clip.clip().2.max(3520) + 600) as f32) as u32,
+            _ => (u * SCENE_MS as f32) as u32,
         };
-        let Some((scene, u, ms)) = Excursion::at(seconds, preview) else { return false };
         let width = bounds.right - bounds.left;
         let height = bounds.bottom - bounds.top;
         let margin = 40.0;
         let origin = pt(bounds.left - margin, bounds.top);
         let mut pos = POINT::default();
-        let rt: ID2D1RenderTarget = if photo {
-            target.clone().into()
+        let rt: ID2D1RenderTarget = if let Some(dc) = target {
+            dc.clone().into()
         } else {
             if self.surface.hwnd.0.is_null() {
                 return false;
@@ -367,18 +424,13 @@ impl AgentStage {
         let local = if photo { mat::trans(bounds.left, bounds.top) } else { mat::trans(margin, 0.0) };
         rt.SetTransform(&mat::mul(&local, &base));
         let ok = if let Ok(br) = rt.CreateSolidColorBrush(&WHITE, None) {
-            self.travel = agent_ease(u.min(1.0 - u) / 0.08);
-            let duo = agents.iter().any(|v| v.codex != agents[0].codex);
-            for (index, codex) in [false, true].into_iter().enumerate() {
-                let Some(v) = agents.iter().filter(|v| v.codex == codex).max_by_key(|v| activity_priority(v)) else { continue };
-                let side = if !duo {
-                    0.0
-                } else if index == 0 {
-                    -1.0
-                } else {
-                    1.0
-                };
-                self.actor(&rt, &br, width, height, scene, u, ms, side, v);
+            self.travel = agent_ease(u.min(1.0 - u) / 0.045);
+            if let Excursion::Team(index) = scene {
+                hero_team(&rt, &br, width, height, index, u, self.travel, choice.and_then(|i| HEROES.get(i).copied()));
+            } else {
+                for (codex, side) in [(false, -1.0), (true, 1.0)] {
+                    self.actor(&rt, &br, width, height, scene, u, ms, side, codex);
+                }
             }
             true
         } else {
@@ -405,7 +457,7 @@ impl AgentStage {
         u: f32,
         ms: u32,
         side: f32,
-        v: &Viva,
+        codex: bool,
     ) {
         use std::f32::consts::{PI, TAU};
         use Excursion::*;
@@ -418,7 +470,7 @@ impl AgentStage {
         if k < 0.01 {
             return;
         }
-        let rgb = if v.codex { 0x91b1ff } else { 0xffaa77 };
+        let rgb = if codex { 0x91b1ff } else { 0xffaa77 };
         let phase = TAU * u;
         let style = redondo();
         let stroke = |p, q, width, color, opacity| {
@@ -433,6 +485,11 @@ impl AgentStage {
         let mut angle = 0.0;
         let mut size = 22.0;
         let center = match scene {
+            Team(_) => return,
+            Hero(index) => {
+                let hero = pag().suit_choice.unwrap_or_else(|| Excursion::costume(index, codex));
+                return hero_scene(rt, br, w, h, side, HEROES[hero], codex, u, k);
+            }
             Swing => {
                 let anchor = pt(w * (0.5 + 0.19 * side), h - 0.7);
                 let theta = 0.92 * (phase * 2.0 + side * 0.21).sin();
@@ -522,7 +579,7 @@ impl AgentStage {
             smile: if matches!(scene, Swing | Bounce) { 1.0 } else { 0.0 },
             ..Default::default()
         };
-        if v.codex {
+        if codex {
             codex_cloud(rt, br, center, 16.5 * k, &pose);
         } else if scene == Swing || !self.atlas.draw(rt, clip, ms.saturating_sub(250), center, size * k, (size * 0.74) * k) {
             let sprite = AgentSprite { dc: rt, brush: br, cx: center.x, top: center.y - 6.65 * k, x_unit: 1.35 * k, y_unit: 1.35 * k };
@@ -567,16 +624,84 @@ mod agent_stage_tests {
     }
 
     #[test]
-    fn excursions_always_leave_a_quiet_interval() {
-        assert!(Excursion::at(2.0, false).is_none());
-        for n in 0..16 {
-            let start = n as f64 * 16.0 + 2.6;
-            assert!(Excursion::at(start + 0.12, false).is_some());
-            assert!(Excursion::at(start + 7.5, false).is_none());
-            assert!(Excursion::at(start + 15.99, false).is_none());
+    fn continuous_rotation_covers_each_suit_and_duel_before_repeating() {
+        let slots = (SUITS_PER_SET + 2) * TEAM_COUNT;
+        for codex in [false, true] {
+            let mut suits = vec![0; HEROES.len()];
+            let mut teams = [0; TEAM_COUNT];
+            let mut classics = 0;
+            for slot in 0..slots {
+                match Excursion::at(slot, None) {
+                    Excursion::Hero(i) => suits[Excursion::costume(i, codex)] += 1,
+                    Excursion::Team(i) => teams[i] += 1,
+                    _ => classics += 1,
+                }
+            }
+            assert!(suits.iter().all(|&n| n == 1));
+            assert_eq!(teams, [1; TEAM_COUNT]);
+            assert_eq!(classics, TEAM_COUNT);
         }
-        assert_eq!(Excursion::at(4.0, false).unwrap().0, Excursion::Swing);
-        assert_eq!(Excursion::at(21.0, false).unwrap().0, Excursion::Lap);
+        assert_eq!(Excursion::at(slots, None), Excursion::Hero(0));
+        for i in 0..16 {
+            assert_eq!(Excursion::at((i + 1) * (SUITS_PER_SET + 2) - 1, None), Excursion::classic(i));
+        }
+    }
+
+    #[test]
+    fn show_clock_resumes_without_skipping_scenes() {
+        let mut clock = ShowClock::default();
+        assert_eq!(clock.advance(1000.0), 0.0);
+        assert_eq!(clock.advance(1033.0), 33.0);
+        clock.last = None;
+        assert_eq!(clock.advance(91000.0), 33.0);
+        assert_eq!(clock.advance(91033.0), 66.0);
+        assert_eq!(clock.advance(100000.0), 316.0);
+    }
+
+    #[test]
+    fn selected_costumes_stay_selected_between_duels() {
+        for hero in 0..HEROES.len() {
+            for i in 0..TEAM_COUNT {
+                assert_eq!(Excursion::at(i * 2, Some(hero)), Excursion::Hero(hero));
+                assert_eq!(Excursion::at(i * 2 + 1, Some(hero)), Excursion::Team(i));
+            }
+        }
+    }
+
+    #[test]
+    fn hero_motion_fits_the_stage_and_keeps_both_faces_apart() {
+        for suit in HEROES.map(|hero| hero.style().1) {
+            for w in [84.0, 127.0, 196.0] {
+                for i in 0..=540 {
+                    let u = i as f32 / 540.0;
+                    let (x, _, _) = suit.motion(w, -1.0, u);
+                    let (xx, _, _) = suit.motion(w, 1.0, u);
+                    assert!(xx - x >= 40.0);
+                    assert!(x <= w * 0.5 - 20.0 && xx >= w * 0.5 + 20.0);
+                    for side in [-1.0, 0.0, 1.0] {
+                        let (x, y, angle) = suit.motion(w, side, u);
+                        assert!(x >= -18.0 && x <= w + 18.0);
+                        assert!((14.0..=36.0).contains(&y) && angle.is_finite());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn costumes_respect_attention_and_reduced_motion() {
+        assert!(session_suit(None, Activity::Thinking, None, false).is_none());
+        for activity in [Activity::Asking, Activity::Approval] {
+            assert!(session_suit(Some(10100.0), activity, Some(0), true).is_none());
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (i, hero) in HEROES.into_iter().enumerate() {
+            assert!(seen.insert(hero.name()));
+            for codex in [false, true] {
+                assert_eq!(session_suit(Some(11000.0), Activity::Running, Some(i), codex).unwrap().0, hero);
+                assert_eq!(session_suit(None, Activity::Reading, Some(i), codex).unwrap().1, 0.0);
+            }
+        }
     }
 
     #[test]

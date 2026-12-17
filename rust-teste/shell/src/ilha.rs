@@ -4077,7 +4077,7 @@ fn masc_cor() -> Cor {
     P[a.m_cor]
 }
 /// um polígono cheio (chapéus, chifrinhos, laço, orelhas)
-unsafe fn poligono(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &[Ponto]) {
+unsafe fn poligono(dc: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, p: &[Ponto]) {
     if p.len() < 3 {
         return;
     }
@@ -7678,9 +7678,7 @@ fn paint() {
         st.art = if st.m.art.is_empty() { None } else { ui::bitmap(&dc.cast().unwrap(), st.m.aw, st.m.ah, &st.m.art) };
     }
     unsafe {
-        let outside = st.mode == Mode::Claude && st.claude_on && !st.running && st.a.x > 0.98
-            && st.stage.paint(&dc, st.wnd, shape_rect(), k, &st.cl.vivas, st.foto.is_some());
-        if !outside { st.stage.hide(); }
+        paint_outside(st.foto.is_some().then_some(&dc));
         paint_on(&dc);
     }
     // o buffer tem o tamanho máximo da Ilha (~1000x650 px), mas só a forma aparece: com a forma parada (o equalizador e
@@ -8639,7 +8637,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     }
                 }
                 TM_CLAUDE => {
-                    if !st.running {
+                    if !st.running && matches!(st.mode, Mode::Idle | Mode::Timer | Mode::Media) && !claude_anima() {
+                        paint_outside(None);
+                    } else if !st.running {
                         paint();
                     }
                     if st.mode == Mode::Peek {
@@ -8663,6 +8663,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                             if ia().paginas {
                                 pag().atual = 3;
                                 pag().first_session = 0;
+                                pag().wardrobe = false;
                             }
                         }
                         st.open_on = true;
@@ -9163,6 +9164,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     if ia().paginas {
                         pag().atual = 3;
                         pag().first_session = 0;
+                        pag().wardrobe = false;
                     }
                 }
                 st.open_on = true;
@@ -9766,6 +9768,7 @@ fn hide_now() {
         let _ = ShowWindow(st.wnd, SW_HIDE);
     }
     st.shown = false;
+    claude_timers();
     st.rgn = RECT::default();
     // com ilha_vidro=1 o fundo de vidro é outra janela: só o vidro_segue a esconde, e o caminho que o chama
     // (fim da animação para Hidden) não roda aqui, porque o modo já foi trocado à força. Sem isto a pílula de
@@ -10010,10 +10013,16 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
             pag().atual = match m {
                 "paginas-clip" => 0,
                 "paginas-agenda" => 2,
-                "paginas-ia" | "paginas-sessions" | "paginas-recent" => 3,
+                "paginas-ia" | "paginas-sessions" | "paginas-recent" | "paginas-wardrobe" => 3,
                 _ => 1,
             };
             pag().sessions = m != "paginas-ia";
+            pag().wardrobe = m == "paginas-wardrobe";
+            pag().wardrobe_page = shell::setting("wardrobe_page", "0").parse::<usize>().unwrap_or(0).min(WARDROBE_PAGES - 1);
+            if let Ok(idx) = shell::setting("agent_duel", "").parse::<usize>() {
+                pag().duel_since = Some(0.0);
+                pag().duel_index = idx % TEAM_COUNT;
+            }
             if m == "paginas-recent" { st.cl.vivas.clear(); }
             pag().at = -1e9;
         }
@@ -10107,6 +10116,7 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
         _ => {}
     }
     if crate::foto::exemplo() {
+        pag().suit_choice = shell::setting("agent_hero", "").parse::<usize>().ok().filter(|&i| i < HEROES.len());
         let activity = match shell::setting("agent_activity", "").as_str() {
             "start" => Activity::Starting,
             "think" => Activity::Thinking,

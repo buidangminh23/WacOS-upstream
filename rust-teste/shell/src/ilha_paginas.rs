@@ -18,8 +18,31 @@ struct Paginas {
     first_session: usize,
     session_count: usize,
     session_links: [Option<String>; 2],
+    wardrobe: bool,
+    wardrobe_page: usize,
+    duel_since: Option<f64>,
+    duel_index: usize,
+    suit_choice: Option<usize>,
+    show_paused: bool,
 }
-static PAG: Global<Paginas> = Global::new(Paginas { atual: 1, at: 0.0, dir: 0.0, filtro: 0, acordado: false, sessions: true, previews: true, first_session: 0, session_count: 0, session_links: [None, None] });
+static PAG: Global<Paginas> = Global::new(Paginas {
+    atual: 1,
+    at: 0.0,
+    dir: 0.0,
+    filtro: 0,
+    acordado: false,
+    sessions: true,
+    previews: true,
+    first_session: 0,
+    session_count: 0,
+    session_links: [None, None],
+    wardrobe: false,
+    wardrobe_page: 0,
+    duel_since: None,
+    duel_index: 0,
+    suit_choice: None,
+    show_paused: false,
+});
 fn pag() -> &'static mut Paginas {
     PAG.get()
 }
@@ -31,6 +54,7 @@ fn pag_ir(i: usize) {
         return;
     }
     p.dir = if i > p.atual { 1.0 } else { -1.0 };
+    p.wardrobe = false;
     p.atual = i;
     p.first_session = 0;
     p.at = if anim::reduce_motion() { -1e9 } else { anim::now() };
@@ -429,6 +453,7 @@ unsafe fn pag_corpo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF
             draw_medio_home(dc, br, rf(b.left, b.top - 14.0, b.right, b.top - 14.0 + h));
         }
         2 => pag_agenda(dc, br, b),
+        3 if pag().wardrobe => wardrobe_grid(dc, br, rf(b.left, b.top - 10.0, b.right, b.bottom)),
         3 if pag().sessions => session_list(dc, br, rf(b.left, b.top - 10.0, b.right, b.bottom)),
         _ => pag_ia(dc, br, b),
     }
@@ -499,6 +524,10 @@ fn pag_roda(d: i32, horizontal: bool) -> bool {
         return false;
     }
     if d == 0 {
+        return true;
+    }
+    if !horizontal && pag().atual == 3 && pag().wardrobe {
+        wardrobe_step(-d.signum());
         return true;
     }
     if !horizontal && pag().atual == 3 && pag().sessions && pag().session_count > 2 {
