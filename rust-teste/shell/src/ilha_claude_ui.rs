@@ -47,12 +47,12 @@ fn claude_chegou() {
 /// a estrela anda: atividade fechada, as barrinhas trocadas pela estrela na música, ou a aba aberta com ele trabalhando
 fn claude_anima() -> bool {
     let st = s();
-    agentes_anima() || st.shown && claude_ativo() && (st.mode == Mode::Claude || (st.mode == Mode::Media && !st.t_run) || (st.mode == Mode::Open && st.tab == TAB_CLAUDE))
+    agentes_anima() || st.shown && claude_ativo() && (st.mode == Mode::Claude || (st.mode == Mode::Media && !st.t_run) || (st.mode == Mode::Open && !ia().paginas && st.tab == TAB_CLAUDE))
 }
 fn claude_timers() {
     let st = s();
     let ms = if claude_anima() && !crate::leve::tela_apagada() && !anim::reduce_motion() {
-        if crate::leve::economia() { 100 } else { 50 }
+        if crate::leve::economia() { 100 } else { 33 }
     } else {
         0
     };
@@ -68,7 +68,7 @@ fn claude_timers() {
 }
 fn claude_tempo() -> Option<f64> {
     if s().foto.is_some() {
-        return Some(700.0);
+        return shell::setting("agent_frame_ms", "570").parse::<u32>().ok().map(f64::from);
     }
     if claude_anima() && !anim::reduce_motion() { Some(anim::now()) } else { None }
 }

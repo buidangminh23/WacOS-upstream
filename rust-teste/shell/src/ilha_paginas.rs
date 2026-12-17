@@ -27,7 +27,7 @@ fn pag_ir(i: usize) {
     }
     p.dir = if i > p.atual { 1.0 } else { -1.0 };
     p.atual = i;
-    p.at = anim::now();
+    p.at = if anim::reduce_motion() { -1e9 } else { anim::now() };
     s().clip_top = 0;
     start_frames();
 }
@@ -358,7 +358,7 @@ unsafe fn pag_ia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF) {
     let f = fonts();
     let (l, r) = (b.left + 18.0, b.right - 18.0);
     let (prov, ses) = pag_ia_dados();
-    if prov.is_empty() && ses.is_empty() {
+    if prov.is_empty() && ses.is_empty() && s().cl.vivas.is_empty() {
         sym(dc, br, "sparkles", around((l + r) / 2.0, b.top + 36.0, 22.0, 22.0), GRAY2);
         text(dc, br, &tr("Ligue o uso de IA nos Ajustes para ver sessões e limites"), &f.sub_c, rf(l, b.top + 58.0, r, b.top + 76.0), GRAY);
         return;
@@ -369,7 +369,7 @@ unsafe fn pag_ia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF) {
         br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.07)));
         let alt = 26.0 + p.linhas.len() as f32 * 19.0 + 4.0;
         dc.FillRoundedRectangle(&comum::rr(rf(l, y, meio, y + alt), 12.0, 12.0), br);
-        sym(dc, br, if p.nome.starts_with("Claude") { "claude.spark" } else { "sparkles" }, around(l + 16.0, y + 13.0, 12.0, 12.0), if p.nome.starts_with("Claude") { col(0.85, 0.47, 0.34, 1.0) } else { WHITE });
+        agent_logo(dc, br, p.nome.starts_with("Codex"), pt(l + 16.0, y + 13.0), 15.0);
         text(dc, br, &p.nome, &fonte_painel(12.0, DWRITE_FONT_WEIGHT_BOLD), rf(l + 28.0, y + 4.0, meio - 10.0, y + 22.0), WHITE);
         for (k, (rot, u, falta)) in p.linhas.iter().enumerate() {
             let yy = y + 32.0 + k as f32 * 19.0;
@@ -386,7 +386,7 @@ unsafe fn pag_ia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF) {
         }
         y += alt + 6.0;
     }
-    let sl = meio + 12.0;
+    let sl = if prov.is_empty() { l } else { meio + 12.0 };
     text(dc, br, &tr("Sessões"), &fonte_painel(11.0, DWRITE_FONT_WEIGHT_BOLD), rf(sl, b.top, r, b.top + 16.0), GRAY);
     let vivos = agentes_linhas(dc, br, sl, r, b.top + 20.0, 3);
     for (k, x) in ses.iter().take(3 - vivos).enumerate() {

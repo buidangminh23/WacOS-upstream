@@ -7510,7 +7510,7 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                 0xE896 => sym(dc, br, "arrow.down.circle.fill", around((ic.left + ic.right) / 2.0, icy, 15.0, 15.0), pc_),
                 0xE916 => sym(dc, br, "timer", around((ic.left + ic.right) / 2.0, icy, 15.0, 15.0), pc_),
                 0 => sym(dc, br, "bell.badge.fill", around((ic.left + ic.right) / 2.0, icy, 15.0, 15.0), pc_),
-                PEEK_CLAUDE | PEEK_CODEX => agente_peek_icone(dc, br, pt((ic.left + ic.right) / 2.0, icy), st.peek.glyph),
+                PEEK_CLAUDE | PEEK_CODEX => agente_peek_icone(dc, br, pt((ic.left + ic.right) / 2.0, icy), st.peek.glyph, t),
                 g => glyph(dc, br, g, &f.icon_s, ic, pc_),
             }
             let (x, rr) = (ic.right + 10.0, b.right - 16.0);
@@ -7898,6 +7898,7 @@ fn frame() {
     moving |= st.vid.step(dt, if anim::reduce_motion() { 0.2 } else { 0.32 }, 1.0, 0.004);
     moving |= now - st.mode_at < if ia().grande { 900.0 } else { 320.0 } || now - st.tab_at < if ia().grande { 900.0 } else { 230.0 };
     moving |= st.mode == Mode::Peek && st.peek.ola && now - st.mode_at < 1500.0;
+    moving |= st.mode == Mode::Open && ia().paginas && now - pag().at < 260.0;
     if matches!(st.mode, Mode::Open | Mode::Media) {
         step_bars();
     }
@@ -8617,6 +8618,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 TM_CLAUDE => {
                     if !st.running {
                         paint();
+                    }
+                    if st.mode == Mode::Peek {
+                        claude_timers();
                     }
                 }
                 TM_EQ => {
