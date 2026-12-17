@@ -7385,7 +7385,7 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
         }
         Mode::Ia => draw_ia(dc, br, b),
         Mode::Claude => {
-            draw_claude_fechada(dc, br, wing_l, wing_r, cy, closed_h);
+            agentes_fechada(dc, br, wing_l, wing_r, cy, closed_h);
             draw_priv_dot(dc, br, closed_box);
         }
         Mode::Media | Mode::Timer => {
@@ -7420,7 +7420,8 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                 text(dc, br, &clock(timer_left() / 1000.0), &f.wing_r, rf(wing_r - 60.0, cy - 8.0, wing_r, cy + 8.0), if st.t_paused { GRAY } else { ORANGE });
             } else if claude_ativo() {
                 // música tocando e o Claude trabalhando: a estrela no lugar das barrinhas
-                claude_spark(dc, br, pt(wing_r - 8.0, cy), (closed_h * 0.32).clamp(5.0, 7.0), CLAUDE_COR, claude_tempo());
+                let codex = st.cl.vivas.first().is_some_and(|v| v.codex);
+                agente_mascote(dc, br, codex, wing_r - 10.0, cy + 6.0, 1.1, Gesto::Trabalha, claude_tempo(), 0.0);
             } else {
                 draw_bars(dc, br, rf(wing_r - 18.0, cy - 6.0, wing_r, cy + 6.0));
             }
@@ -7509,6 +7510,7 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                 0xE896 => sym(dc, br, "arrow.down.circle.fill", around((ic.left + ic.right) / 2.0, icy, 15.0, 15.0), pc_),
                 0xE916 => sym(dc, br, "timer", around((ic.left + ic.right) / 2.0, icy, 15.0, 15.0), pc_),
                 0 => sym(dc, br, "bell.badge.fill", around((ic.left + ic.right) / 2.0, icy, 15.0, 15.0), pc_),
+                PEEK_CLAUDE | PEEK_CODEX => agente_peek_icone(dc, br, pt((ic.left + ic.right) / 2.0, icy), st.peek.glyph),
                 g => glyph(dc, br, g, &f.icon_s, ic, pc_),
             }
             let (x, rr) = (ic.right + 10.0, b.right - 16.0);
@@ -8631,6 +8633,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                             st.tab = TAB_TIMER;
                         } else if st.mode == Mode::Claude {
                             st.tab = TAB_CLAUDE;
+                            if ia().paginas {
+                                pag().atual = 3;
+                            }
                         }
                         st.open_on = true;
                         DE_PASSAGEM.store(true, Ordering::Relaxed);
@@ -9124,6 +9129,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 let _ = KillTimer(h, TM_HOVER);
                 if st.mode == Mode::Claude {
                     st.tab = TAB_CLAUDE;
+                    if ia().paginas {
+                        pag().atual = 3;
+                    }
                 }
                 st.open_on = true;
                 update();
@@ -9544,7 +9552,7 @@ pub fn reload() {
     CONTORNO.store(shell::setting("ilha_contorno", "0") == "1", Ordering::Relaxed);
     TODOS.store(shell::setting("ilha_monitor", "principal") == "todos", Ordering::Relaxed);
     PRIV_SEM_WACOS.store(shell::setting("privacidade_sem_wacos", "0") == "1", Ordering::Relaxed);
-    st.claude_on = shell::setting("ilha_claude", "0") == "1";
+    st.claude_on = shell::setting("ilha_claude", "0") == "1" || shell::setting("ilha_tamanho", "normal") == "paginas";
     claude_liga();
     let th = theme_now();
     if th != st.theme || st.fonts.is_none() {
@@ -9952,6 +9960,8 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
         "musica" => st.m = musica(),
         m if m.starts_with("paginas") => {
             ia().paginas = true;
+            st.claude_on = true;
+            st.cl = crate::ilha_claude::exemplo();
             st.m = musica();
             st.open_on = true;
             for c in ["#FF6B3D", "https://www.tryonenotch.com/vi", "\u{1}C:\\Users\\Minh\\Downloads\\bao-gia-TL.pdf\nC:\\Users\\Minh\\Downloads\\hop-dong.docx", "fn draw_paginas(dc: &DC) {\n    pag_topo(dc);\n}", "Họp nhóm lúc 20:30, nhớ mang laptop và bản in báo cáo"] {
@@ -9999,6 +10009,19 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
         }
         "ola" => {
             st.peek = Peek { title: "olá".into(), ola: true, ..Default::default() };
+            st.peek_on = true;
+        }
+        "agente-fim" | "agente-fim-codex" => {
+            st.claude_on = true;
+            st.cl = crate::ilha_claude::exemplo();
+            let codex = modo == "agente-fim-codex";
+            st.peek = Peek {
+                title: tr(if codex { "Codex terminou" } else { "Claude terminou" }),
+                sub: if codex { "api-server · 4m 07s".into() } else { "Fix login bug · web · 5m 12s".into() },
+                glyph: if codex { PEEK_CODEX } else { PEEK_CLAUDE },
+                color: agente_cor(codex),
+                ..Default::default()
+            };
             st.peek_on = true;
         }
         // o Claude na Ilha: trabalhando (fechada), com música, a aba aberta e a seção do painel grande; com --exemplo,
@@ -10057,6 +10080,7 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
 include!("ilha_painel.rs");
 include!("ilha_claude_ui.rs");
 include!("ilha_paginas.rs");
+include!("ilha_agentes.rs");
 
 #[cfg(test)]
 mod lyrics_seek_tests {

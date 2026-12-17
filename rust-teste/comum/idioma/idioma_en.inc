@@ -809,6 +809,8 @@
 { L"Código", L"Code" },
 { L"Ligue o uso de IA nos Ajustes para ver sessões e limites", L"Turn on AI usage in Settings to see sessions and limits" },
 { L"IA", L"AI" },
+{ L"Claude terminou", L"Claude finished" },
+{ L"Codex terminou", L"Codex finished" },
 { L"Contorno claro", L"Light outline" },
 { L"Um fio branco fino em volta da ilha, para ela não sumir em papéis de parede escuros.", L"A thin white line around the island, so it doesn’t disappear on dark wallpapers." },
 { L"Todos (segue o ponteiro)", L"All (follows the pointer)" },

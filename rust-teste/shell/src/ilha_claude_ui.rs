@@ -39,6 +39,7 @@ fn claude_chegou() {
     let st = s();
     st.cl = if st.claude_on { crate::ilha_claude::estado() } else { Default::default() };
     update();
+    agentes_fim_chegou();
     if st.shown && !st.running && matches!(st.mode, Mode::Claude | Mode::Media | Mode::Open) {
         paint();
     }
@@ -46,7 +47,7 @@ fn claude_chegou() {
 /// a estrela anda: atividade fechada, as barrinhas trocadas pela estrela na música, ou a aba aberta com ele trabalhando
 fn claude_anima() -> bool {
     let st = s();
-    st.shown && claude_ativo() && (st.mode == Mode::Claude || (st.mode == Mode::Media && !st.t_run) || (st.mode == Mode::Open && st.tab == TAB_CLAUDE))
+    agentes_anima() || st.shown && claude_ativo() && (st.mode == Mode::Claude || (st.mode == Mode::Media && !st.t_run) || (st.mode == Mode::Open && st.tab == TAB_CLAUDE))
 }
 fn claude_timers() {
     let st = s();
@@ -66,6 +67,9 @@ fn claude_timers() {
     }
 }
 fn claude_tempo() -> Option<f64> {
+    if s().foto.is_some() {
+        return Some(700.0);
+    }
     if claude_anima() && !anim::reduce_motion() { Some(anim::now()) } else { None }
 }
 
@@ -147,7 +151,7 @@ unsafe fn draw_claude(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: Rec
     let (l, r) = (b.left + 14.0, b.right - 14.0);
     // a linha de cima: a estrela, "Claude Code" e o estado
     // aberta, o mascote do Claude Code (a estrela girando fica só na ilha fechada)
-    claude_mascote(dc, br, l, y0 + 2.0, 22.0, CLAUDE_COR);
+    agente_mascote(dc, br, false, l + 11.0, y0 + 16.0, 1.4, if cl.ativo { Gesto::Trabalha } else { Gesto::Espia }, claude_tempo(), 0.0);
     text(dc, br, "Claude Code", &f.title, rf(l + 28.0, y0 + 1.0, r - 110.0, y0 + 18.0), WHITE);
     let (estado, cor) = if !cl.pronto {
         (tr("Lendo…"), GRAY)

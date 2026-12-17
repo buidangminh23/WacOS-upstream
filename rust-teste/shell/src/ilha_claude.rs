@@ -69,6 +69,20 @@ pub struct Estado {
     pub pronto: bool,
     /// o limite de verdade da janela de 5 h do plano, quando há uma leitura recente (ver `limite_5h`)
     pub limite_5h: Option<Limite>,
+    pub vivas: Vec<Viva>,
+    pub claude_ativos: usize,
+    pub codex_ativos: usize,
+    pub fim: Option<Viva>,
+    pub fim_seq: u64,
+}
+
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct Viva {
+    pub id: String,
+    pub codex: bool,
+    pub nome: String,
+    pub projeto: String,
+    pub desde_ms: i64,
 }
 
 /// o limite do plano: quanto já foi usado (%) e quando zera (ms, Unix)
@@ -137,6 +151,10 @@ struct Leitor {
     /// a sessão escrita por último (para mostrar quando nenhuma trabalha)
     ultima: (String, Option<SystemTime>),
     varrido_em: Option<std::time::Instant>,
+    antes: Vec<Viva>,
+    fim: Option<Viva>,
+    fim_seq: u64,
+    codex: HashMap<PathBuf, (u64, i64, String, i64)>,
 }
 
 static LIGADO: AtomicBool = AtomicBool::new(false);
@@ -169,9 +187,9 @@ pub fn liga(on: bool, mudou: fn()) {
                         f();
                     }
                 }
-                // trabalhando: a cada 1,5 s; parado, a cada 4 s (a leitura é incremental, quase nada a cada volta)
+
                 let ativo = ESTADO.lock().unwrap().as_ref().is_some_and(|e| e.ativo);
-                std::thread::sleep(Duration::from_millis(if ativo { 1500 } else { 4000 }));
+                std::thread::sleep(Duration::from_millis(if ativo { 1500 } else { 2500 }));
             }
             RODANDO.store(false, Ordering::Relaxed);
             crate::log!("claude: leitura parada");
@@ -188,6 +206,26 @@ pub fn estado() -> Estado {
 fn pasta_claude() -> PathBuf {
     let base = std::env::var("CLAUDE_CONFIG_DIR").ok().filter(|x| !x.is_empty()).map(PathBuf::from);
     base.unwrap_or_else(|| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".claude"))
+}
+fn dias_civis(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+fn data_civil(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
 }
 fn agora_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -434,6 +472,57 @@ impl Leitor {
         self.eventos.insert(id.to_string(), e);
     }
 
+    fn codex_ativas(&mut self) -> Vec<Viva> {
+        let agora = agora_ms();
+        let raiz = PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join(".codex").join("sessions");
+        let mut dirs = Vec::new();
+        let st = unsafe { GetLocalTime() };
+        let hoje = dias_civis(st.wYear as i64, st.wMonth as i64, st.wDay as i64);
+        for d in 0..2i64 {
+            let (y, m, dd) = data_civil(hoje - d);
+            dirs.push(raiz.join(format!("{y:04}")).join(format!("{m:02}")).join(format!("{dd:02}")));
+        }
+        let mut v = Vec::new();
+        let mut vistos = Vec::new();
+        for dir in dirs {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+                    continue;
+                }
+                let Ok(md) = std::fs::metadata(&p) else { continue };
+                let tam = md.len();
+                vistos.push(p.clone());
+                let ent = self.codex.entry(p.clone()).or_insert_with(|| {
+                    let pasta = std::fs::File::open(&p)
+                        .ok()
+                        .and_then(|f| {
+                            use std::io::{BufRead, BufReader};
+                            let mut l = String::new();
+                            BufReader::new(f).read_line(&mut l).ok()?;
+                            valor_str(&l, "cwd").map(|c| ultimo_nome(&desescapa(c)))
+                        })
+                        .unwrap_or_default();
+                    (tam, 0, pasta, 0)
+                });
+                if tam != ent.0 {
+                    if ent.1 == 0 || agora - ent.1 > 30_000 {
+                        ent.3 = agora;
+                    }
+                    ent.0 = tam;
+                    ent.1 = agora;
+                }
+                if ent.1 > 0 && agora - ent.1 < 9_000 {
+                    let id = p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                    v.push(Viva { id, codex: true, nome: ent.2.clone(), projeto: ent.2.clone(), desde_ms: ent.3 });
+                }
+            }
+        }
+        self.codex.retain(|k, _| vistos.contains(k));
+        v
+    }
+
     fn passo(&mut self) -> Estado {
         // tudo a cada 15 s (conversas novas); no resto, só os arquivos conhecidos
         let tudo = self.varrido_em.is_none_or(|t| t.elapsed() >= Duration::from_secs(15));
@@ -441,12 +530,28 @@ impl Leitor {
             self.varrido_em = Some(std::time::Instant::now());
         }
         let vivas = self.sessoes_ativas();
+        let codex = self.codex_ativas();
         self.varre(tudo);
         let agora = agora_ms();
         // esquece o que passou de 7 dias (a sessão de hoje fica inteira)
         self.eventos.retain(|_, e| agora - e.ts < 7 * 86_400_000);
 
-        let mut est = Estado { ativo: !vivas.is_empty(), n_ativos: vivas.len(), pronto: true, ..Default::default() };
+        let mut lista: Vec<Viva> = vivas
+            .iter()
+            .map(|v| {
+                let (n, p) = self.nomes.get(&v.id).cloned().unwrap_or_default();
+                Viva { id: v.id.clone(), codex: false, nome: if v.nome.is_empty() { n } else { v.nome.clone() }, projeto: if v.pasta.is_empty() { p } else { ultimo_nome(&v.pasta) }, desde_ms: v.desde }
+            })
+            .collect();
+        lista.extend(codex.iter().cloned());
+        for a in std::mem::take(&mut self.antes) {
+            if !lista.iter().any(|x| x.id == a.id) && agora - a.desde_ms > 4_000 {
+                self.fim = Some(a);
+                self.fim_seq += 1;
+            }
+        }
+        self.antes = lista.clone();
+        let mut est = Estado { ativo: !lista.is_empty(), n_ativos: lista.len(), pronto: true, claude_ativos: vivas.len(), codex_ativos: codex.len(), vivas: lista, fim: self.fim.clone(), fim_seq: self.fim_seq, ..Default::default() };
         let sess = if let Some(v) = vivas.first() {
             est.desde_ms = v.desde;
             est.nome = v.nome.clone();
@@ -511,7 +616,7 @@ pub fn exemplo() -> Estado {
     let u = |e, s, w, r, c| Uso { entrada: e, saida: s, cache_w: w, cache_r: r, custo: c, sem_preco: false };
     Estado {
         ativo: true,
-        n_ativos: 1,
+        n_ativos: 2,
         nome: "Refactor the parser".into(),
         projeto: "my-app".into(),
         desde_ms: agora_ms() - 134_000,
@@ -521,6 +626,14 @@ pub fn exemplo() -> Estado {
         hoje: u(9_800, 410_000, 1_700_000, 31_000_000, 27.85),
         pronto: true,
         limite_5h: Some(Limite { pct: 31, zera_ms: agora_ms() + 2 * 3_600_000 + 13 * 60_000 }),
+        vivas: vec![
+            Viva { id: "a".into(), codex: false, nome: "Refactor the parser".into(), projeto: "my-app".into(), desde_ms: agora_ms() - 134_000 },
+            Viva { id: "b".into(), codex: true, nome: "api-server".into(), projeto: "api-server".into(), desde_ms: agora_ms() - 47_000 },
+        ],
+        claude_ativos: 1,
+        codex_ativos: 1,
+        fim: Some(Viva { id: "c".into(), codex: false, nome: "Fix login bug".into(), projeto: "web".into(), desde_ms: agora_ms() - 312_000 }),
+        fim_seq: 0,
     }
 }
 /// O limite de verdade da janela de 5 h só o Claude Code sabe, e ele só os passa para a linha de status do

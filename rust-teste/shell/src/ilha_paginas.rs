@@ -388,12 +388,14 @@ unsafe fn pag_ia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF) {
     }
     let sl = meio + 12.0;
     text(dc, br, &tr("Sessões"), &fonte_painel(11.0, DWRITE_FONT_WEIGHT_BOLD), rf(sl, b.top, r, b.top + 16.0), GRAY);
-    for (k, x) in ses.iter().enumerate() {
+    let vivos = agentes_linhas(dc, br, sl, r, b.top + 20.0, 3);
+    for (k, x) in ses.iter().take(3 - vivos).enumerate() {
+        let k = k + vivos;
         let yy = b.top + 20.0 + k as f32 * 40.0;
         let row = rf(sl, yy, r, yy + 36.0);
         br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.06)));
         dc.FillRoundedRectangle(&comum::rr(row, 10.0, 10.0), br);
-        let viva = k == 0;
+        let viva = vivos == 0 && k == 0;
         br.SetColor(&tinta(&if viva { col(0.30, 0.82, 0.45, 1.0) } else { GRAY2 }));
         dc.FillEllipse(&ell(pt(row.left + 12.0, row.top + 18.0), 3.0, 3.0), br);
         text(dc, br, &x.titulo, &f.sub, rf(row.left + 22.0, row.top + 3.0, row.right - 52.0, row.top + 19.0), WHITE);

@@ -673,6 +673,8 @@
 { L"Código", L"Mã" },
 { L"Ligue o uso de IA nos Ajustes para ver sessões e limites", L"Bật theo dõi AI trong Cài đặt để xem phiên và hạn mức" },
 { L"IA", L"AI" },
+{ L"Claude terminou", L"Claude đã xong" },
+{ L"Codex terminou", L"Codex đã xong" },
 { L"Contorno claro", L"Viền sáng" },
 { L"Um fio branco fino em volta da ilha, para ela não sumir em papéis de parede escuros.", L"Một đường viền trắng mảnh quanh Đảo để không bị chìm trên hình nền tối." },
 { L"Todos (segue o ponteiro)", L"Tất cả (đi theo con trỏ)" },
