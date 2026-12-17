@@ -413,6 +413,7 @@ enum HitId {
     PagFiltro,
     PagOrbe,
     PagTarefa,
+    PedidoBtn,
 }
 #[derive(Clone, Copy)]
 struct Hit {
@@ -2025,7 +2026,7 @@ fn size_of(m: Mode) -> Size {
                 Mode::Idle => sz(NOTCH_W + pv, h, 0.0, 6.0),
                 Mode::Media | Mode::Timer | Mode::Claude => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 0.0, 6.0),
                 Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, h, 0.0, 6.0),
-                Mode::Peek => sz(320.0, h + 50.0, 0.0, 10.0),
+                Mode::Peek => sz(320.0 + pedido_larg(), h + 50.0 + pedido_alt(), 0.0, 10.0),
                 Mode::Open => sz(OPEN_W, h + BODY_H + letra_h(), 0.0, 10.0),
                 Mode::Hidden | Mode::Ia => sz(NOTCH_W * 0.7, h * 0.5, 0.0, 4.0),
             };
@@ -2034,7 +2035,7 @@ fn size_of(m: Mode) -> Size {
             Mode::Idle => sz(NOTCH_W + pv, h, 6.0, 9.0),
             Mode::Media | Mode::Timer | Mode::Claude => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 6.0, 9.0),
             Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, h, 6.0, 9.0),
-            Mode::Peek => sz(320.0 + 24.0, h + 50.0, 12.0, 20.0),
+            Mode::Peek => sz(320.0 + 24.0 + pedido_larg(), h + 50.0 + pedido_alt(), 12.0, 20.0),
             Mode::Open => sz(OPEN_W + 38.0, h + BODY_H + letra_h(), 19.0, 24.0), // com as orelhas (19 em cima, 24 embaixo)
             Mode::Hidden | Mode::Ia => sz(NOTCH_W * 0.7, h * 0.5, 4.0, 6.0),
         };
@@ -2043,7 +2044,7 @@ fn size_of(m: Mode) -> Size {
         Mode::Idle => sz(112.0 + pv, PILL_H, 11.0, 11.0),
         Mode::Media | Mode::Timer | Mode::Claude => sz(150.0 + pv, PILL_H, 11.0, 11.0),
         Mode::Hud => sz(176.0, PILL_H, 11.0, 11.0),
-        Mode::Peek => sz(320.0, 54.0, 20.0, 20.0),
+        Mode::Peek => sz(320.0 + pedido_larg(), 54.0 + pedido_alt(), 20.0, 20.0),
         Mode::Open => {
             let r = if liquid::golden() {
                 30.0
@@ -3329,7 +3330,7 @@ fn add_hit(id: HitId, r: RectF, arg: i32) {
 }
 fn hover(id: HitId, arg: i32) -> bool {
     let st = s();
-    st.hover_hit == id && (st.hover_arg == arg || !matches!(id, HitId::Clip | HitId::Shelf | HitId::Tab | HitId::MedioTab | HitId::Preset | HitId::IaSub | HitId::IaItem | HitId::Painel | HitId::MCor | HitId::MOlhos | HitId::MAcess | HitId::MHumor | HitId::MTipo | HitId::Sugestao | HitId::Roda | HitId::TRecente | HitId::Tarefa | HitId::Quick | HitId::ChatMsg | HitId::AjToggle | HitId::AjPagina | HitId::AjCc | HitId::AjSlider | HitId::ConvItem | HitId::ConvApaga | HitId::IaMenu | HitId::VzSo | HitId::VzLinguaItem | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::ChatOuvir | HitId::TemaIlha | HitId::VzPagina | HitId::GuiaPonto | HitId::Fonte | HitId::AjOuvir | HitId::AjWModelo | HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa))
+    st.hover_hit == id && (st.hover_arg == arg || !matches!(id, HitId::Clip | HitId::Shelf | HitId::Tab | HitId::MedioTab | HitId::Preset | HitId::IaSub | HitId::IaItem | HitId::Painel | HitId::MCor | HitId::MOlhos | HitId::MAcess | HitId::MHumor | HitId::MTipo | HitId::Sugestao | HitId::Roda | HitId::TRecente | HitId::Tarefa | HitId::Quick | HitId::ChatMsg | HitId::AjToggle | HitId::AjPagina | HitId::AjCc | HitId::AjSlider | HitId::ConvItem | HitId::ConvApaga | HitId::IaMenu | HitId::VzSo | HitId::VzLinguaItem | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::ChatOuvir | HitId::TemaIlha | HitId::VzPagina | HitId::GuiaPonto | HitId::Fonte | HitId::AjOuvir | HitId::AjWModelo | HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa | HitId::PedidoBtn))
 }
 fn layer_op(dc: &ID2D1DeviceContext, op: f32, mask: Option<ID2D1Geometry>, opb: Option<ID2D1Brush>, bounds: RectF) {
     let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: bounds, geometricMask: std::mem::ManuallyDrop::new(mask), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: op, opacityBrush: std::mem::ManuallyDrop::new(opb), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
@@ -7481,6 +7482,10 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
         Mode::Peek => {
             let top = b.top + if notch() { st.bar_pt } else { 0.0 };
             let h = b.bottom - top;
+            if pedido_ativo() {
+                draw_pedido(dc, br, b, top);
+                return;
+            }
             if st.peek.ola {
                 // o "olá" escrito da esquerda para a direita, como a caneta do Mac
                 if st.tf_ola.is_none() {
@@ -7987,6 +7992,7 @@ fn click_hit(h: Hit, p: Ponto) {
         escrita_fim();
     }
     match h.id {
+        HitId::PedidoBtn => pedido_clique(h.arg),
         HitId::IaProvPill | HitId::IaModPill | HitId::IaMenu => px_ia_clique(h.id, h.arg),
         HitId::VzLingua | HitId::VzLinguaItem | HitId::VzSo | HitId::VzImporta | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::VzBusca | HitId::VzLimpa => vz_clique(h.id, h.arg),
         HitId::ChatOuvir => px_ouvir(h.arg),
@@ -8375,6 +8381,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             }
             return LRESULT(0);
         }
+        WM_IL_PEDIDO => {
+            pedido_chegou(wp.0 == 1);
+            return LRESULT(0);
+        }
         WM_IL_CLAUDE => {
             claude_chegou();
             return LRESULT(0);
@@ -8755,7 +8765,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 }
                 TM_PEEK => {
                     let _ = KillTimer(h, TM_PEEK);
-                    if !(st.hover_in && st.mode == Mode::Peek) {
+                    if !(st.hover_in && st.mode == Mode::Peek) && !pedido_ativo() {
                         st.peek_on = false;
                         st.peek = Peek::default();
                         update();
@@ -9117,6 +9127,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 return LRESULT(0); // a IA: só a bolinha e o X respondem ao clique
             }
             if st.mode == Mode::Peek {
+                if pedido_ativo() {
+                    return LRESULT(0);
+                }
                 let click = st.peek.click.take();
                 st.peek_on = false;
                 st.peek = Peek::default();
@@ -9554,6 +9567,7 @@ pub fn reload() {
     PRIV_SEM_WACOS.store(shell::setting("privacidade_sem_wacos", "0") == "1", Ordering::Relaxed);
     st.claude_on = shell::setting("ilha_claude", "0") == "1" || shell::setting("ilha_tamanho", "normal") == "paginas";
     claude_liga();
+    pedido_liga(st.claude_on && st.on && st.foto.is_none());
     let th = theme_now();
     if th != st.theme || st.fonts.is_none() {
         st.theme = th;
@@ -10011,6 +10025,11 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
             st.peek = Peek { title: "olá".into(), ola: true, ..Default::default() };
             st.peek_on = true;
         }
+        "pedido-bash" | "pedido-pergunta" | "pedido-plano" => {
+            st.claude_on = true;
+            pedido_exemplo(modo);
+            st.peek_on = true;
+        }
         "agente-fim" | "agente-fim-codex" => {
             st.claude_on = true;
             st.cl = crate::ilha_claude::exemplo();
@@ -10081,6 +10100,7 @@ include!("ilha_painel.rs");
 include!("ilha_claude_ui.rs");
 include!("ilha_paginas.rs");
 include!("ilha_agentes.rs");
+include!("ilha_pedido.rs");
 
 #[cfg(test)]
 mod lyrics_seek_tests {
