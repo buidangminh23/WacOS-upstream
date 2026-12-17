@@ -413,6 +413,8 @@ enum HitId {
     PagFiltro,
     PagOrbe,
     PagTarefa,
+    PagSessions,
+    PedidoBtn,
 }
 #[derive(Clone, Copy)]
 struct Hit {
@@ -553,12 +555,16 @@ struct S {
     /// o Claude na Ilha: o ajuste e o último estado lido (ilha_claude_ui.rs)
     claude_on: bool,
     cl: crate::ilha_claude::Estado,
+    clawd: ClawdAtlas,
+    stage: AgentStage,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
     SS.get().get_or_insert_with(|| S {
         wnd: HWND::default(),
         faixa: HWND::default(),
+        clawd: ClawdAtlas::default(),
+        stage: AgentStage::default(),
         temp: false,
         botao_em: POINT::default(),
         full_checado: 0,
@@ -2025,7 +2031,7 @@ fn size_of(m: Mode) -> Size {
                 Mode::Idle => sz(NOTCH_W + pv, h, 0.0, 6.0),
                 Mode::Media | Mode::Timer | Mode::Claude => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 0.0, 6.0),
                 Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, h, 0.0, 6.0),
-                Mode::Peek => sz(320.0, h + 50.0, 0.0, 10.0),
+                Mode::Peek => sz(320.0 + pedido_larg(), h + 50.0 + pedido_alt(), 0.0, 10.0),
                 Mode::Open => sz(OPEN_W, h + BODY_H + letra_h(), 0.0, 10.0),
                 Mode::Hidden | Mode::Ia => sz(NOTCH_W * 0.7, h * 0.5, 0.0, 4.0),
             };
@@ -2034,7 +2040,7 @@ fn size_of(m: Mode) -> Size {
             Mode::Idle => sz(NOTCH_W + pv, h, 6.0, 9.0),
             Mode::Media | Mode::Timer | Mode::Claude => sz(NOTCH_W + 2.0 * WING_ACT + pv, h, 6.0, 9.0),
             Mode::Hud => sz(NOTCH_W + 2.0 * WING_HUD, h, 6.0, 9.0),
-            Mode::Peek => sz(320.0 + 24.0, h + 50.0, 12.0, 20.0),
+            Mode::Peek => sz(320.0 + 24.0 + pedido_larg(), h + 50.0 + pedido_alt(), 12.0, 20.0),
             Mode::Open => sz(OPEN_W + 38.0, h + BODY_H + letra_h(), 19.0, 24.0), // com as orelhas (19 em cima, 24 embaixo)
             Mode::Hidden | Mode::Ia => sz(NOTCH_W * 0.7, h * 0.5, 4.0, 6.0),
         };
@@ -2043,7 +2049,7 @@ fn size_of(m: Mode) -> Size {
         Mode::Idle => sz(112.0 + pv, PILL_H, 11.0, 11.0),
         Mode::Media | Mode::Timer | Mode::Claude => sz(150.0 + pv, PILL_H, 11.0, 11.0),
         Mode::Hud => sz(176.0, PILL_H, 11.0, 11.0),
-        Mode::Peek => sz(320.0, 54.0, 20.0, 20.0),
+        Mode::Peek => sz(320.0 + pedido_larg(), 54.0 + pedido_alt(), 20.0, 20.0),
         Mode::Open => {
             let r = if liquid::golden() {
                 30.0
@@ -3329,7 +3335,7 @@ fn add_hit(id: HitId, r: RectF, arg: i32) {
 }
 fn hover(id: HitId, arg: i32) -> bool {
     let st = s();
-    st.hover_hit == id && (st.hover_arg == arg || !matches!(id, HitId::Clip | HitId::Shelf | HitId::Tab | HitId::MedioTab | HitId::Preset | HitId::IaSub | HitId::IaItem | HitId::Painel | HitId::MCor | HitId::MOlhos | HitId::MAcess | HitId::MHumor | HitId::MTipo | HitId::Sugestao | HitId::Roda | HitId::TRecente | HitId::Tarefa | HitId::Quick | HitId::ChatMsg | HitId::AjToggle | HitId::AjPagina | HitId::AjCc | HitId::AjSlider | HitId::ConvItem | HitId::ConvApaga | HitId::IaMenu | HitId::VzSo | HitId::VzLinguaItem | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::ChatOuvir | HitId::TemaIlha | HitId::VzPagina | HitId::GuiaPonto | HitId::Fonte | HitId::AjOuvir | HitId::AjWModelo | HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa))
+    st.hover_hit == id && (st.hover_arg == arg || !matches!(id, HitId::Clip | HitId::Shelf | HitId::Tab | HitId::MedioTab | HitId::Preset | HitId::IaSub | HitId::IaItem | HitId::Painel | HitId::MCor | HitId::MOlhos | HitId::MAcess | HitId::MHumor | HitId::MTipo | HitId::Sugestao | HitId::Roda | HitId::TRecente | HitId::Tarefa | HitId::Quick | HitId::ChatMsg | HitId::AjToggle | HitId::AjPagina | HitId::AjCc | HitId::AjSlider | HitId::ConvItem | HitId::ConvApaga | HitId::IaMenu | HitId::VzSo | HitId::VzLinguaItem | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::ChatOuvir | HitId::TemaIlha | HitId::VzPagina | HitId::GuiaPonto | HitId::Fonte | HitId::AjOuvir | HitId::AjWModelo | HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa | HitId::PagSessions | HitId::PedidoBtn))
 }
 fn layer_op(dc: &ID2D1DeviceContext, op: f32, mask: Option<ID2D1Geometry>, opb: Option<ID2D1Brush>, bounds: RectF) {
     let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: bounds, geometricMask: std::mem::ManuallyDrop::new(mask), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: op, opacityBrush: std::mem::ManuallyDrop::new(opb), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
@@ -5767,8 +5773,7 @@ fn fonte_painel(tam: f32, peso: DWRITE_FONT_WEIGHT) -> IDWriteTextFormat {
     m.entry(((tam * 10.0) as u32, peso.0)).or_insert_with(|| fmt(tam, peso, DWRITE_TEXT_ALIGNMENT_LEADING, false)).clone()
 }
 /// um degradê linear de p0 a p1
-unsafe fn degrade(dc: &ID2D1DeviceContext, p0: Ponto, p1: Ponto, stops: &[(f32, Cor)]) -> Option<ID2D1LinearGradientBrush> {
-    let rt: ID2D1RenderTarget = dc.cast().ok()?;
+unsafe fn degrade(rt: &ID2D1RenderTarget, p0: Ponto, p1: Ponto, stops: &[(f32, Cor)]) -> Option<ID2D1LinearGradientBrush> {
     let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(p, c)| D2D1_GRADIENT_STOP { position: p, color: c }).collect();
     let gs = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
     rt.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: p0, endPoint: p1 }, None, &gs).ok()
@@ -7385,7 +7390,7 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
         }
         Mode::Ia => draw_ia(dc, br, b),
         Mode::Claude => {
-            draw_claude_fechada(dc, br, wing_l, wing_r, cy, closed_h);
+            agentes_fechada(dc, br, wing_l, wing_r, cy, closed_h);
             draw_priv_dot(dc, br, closed_box);
         }
         Mode::Media | Mode::Timer => {
@@ -7420,7 +7425,11 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                 text(dc, br, &clock(timer_left() / 1000.0), &f.wing_r, rf(wing_r - 60.0, cy - 8.0, wing_r, cy + 8.0), if st.t_paused { GRAY } else { ORANGE });
             } else if claude_ativo() {
                 // música tocando e o Claude trabalhando: a estrela no lugar das barrinhas
-                claude_spark(dc, br, pt(wing_r - 8.0, cy), (closed_h * 0.32).clamp(5.0, 7.0), CLAUDE_COR, claude_tempo());
+                if let Some(v) = st.cl.vivas.iter().max_by_key(|v| activity_priority(v)) {
+                    session_mascot(dc, br, v, wing_r - 10.0, cy + 5.5, 1.1, claude_tempo(), Gesto::Trabalha);
+                } else {
+                    agente_mascote(dc, br, false, wing_r - 10.0, cy + 6.0, 1.1, Gesto::Trabalha, claude_tempo(), 0.0);
+                }
             } else {
                 draw_bars(dc, br, rf(wing_r - 18.0, cy - 6.0, wing_r, cy + 6.0));
             }
@@ -7480,6 +7489,10 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
         Mode::Peek => {
             let top = b.top + if notch() { st.bar_pt } else { 0.0 };
             let h = b.bottom - top;
+            if pedido_ativo() {
+                draw_pedido(dc, br, b, top);
+                return;
+            }
             if st.peek.ola {
                 // o "olá" escrito da esquerda para a direita, como a caneta do Mac
                 if st.tf_ola.is_none() {
@@ -7509,6 +7522,7 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                 0xE896 => sym(dc, br, "arrow.down.circle.fill", around((ic.left + ic.right) / 2.0, icy, 15.0, 15.0), pc_),
                 0xE916 => sym(dc, br, "timer", around((ic.left + ic.right) / 2.0, icy, 15.0, 15.0), pc_),
                 0 => sym(dc, br, "bell.badge.fill", around((ic.left + ic.right) / 2.0, icy, 15.0, 15.0), pc_),
+                PEEK_CLAUDE | PEEK_CODEX => agente_peek_icone(dc, br, pt((ic.left + ic.right) / 2.0, icy), st.peek.glyph, t),
                 g => glyph(dc, br, g, &f.icon_s, ic, pc_),
             }
             let (x, rr) = (ic.right + 10.0, b.right - 16.0);
@@ -7663,7 +7677,12 @@ fn paint() {
         st.art_gen_ui = st.m.art_gen;
         st.art = if st.m.art.is_empty() { None } else { ui::bitmap(&dc.cast().unwrap(), st.m.aw, st.m.ah, &st.m.art) };
     }
-    unsafe { paint_on(&dc) };
+    unsafe {
+        let outside = st.mode == Mode::Claude && st.claude_on && !st.running && st.a.x > 0.98
+            && st.stage.paint(&dc, st.wnd, shape_rect(), k, &st.cl.vivas, st.foto.is_some());
+        if !outside { st.stage.hide(); }
+        paint_on(&dc);
+    }
     // o buffer tem o tamanho máximo da Ilha (~1000x650 px), mas só a forma aparece: com a forma parada (o equalizador e
     // o relógio repintam ~20x/s com música), o DWM recompõe só ela e uma folga para a sombra, não o buffer inteiro
     let alvo = rgn_alvo();
@@ -7896,6 +7915,7 @@ fn frame() {
     moving |= st.vid.step(dt, if anim::reduce_motion() { 0.2 } else { 0.32 }, 1.0, 0.004);
     moving |= now - st.mode_at < if ia().grande { 900.0 } else { 320.0 } || now - st.tab_at < if ia().grande { 900.0 } else { 230.0 };
     moving |= st.mode == Mode::Peek && st.peek.ola && now - st.mode_at < 1500.0;
+    moving |= st.mode == Mode::Open && ia().paginas && now - pag().at < 260.0;
     if matches!(st.mode, Mode::Open | Mode::Media) {
         step_bars();
     }
@@ -7906,6 +7926,7 @@ fn frame() {
         ui::frame_clock(st.wnd, WM_IL_FRAME, false);
         if st.mode == Mode::Hidden {
             unsafe {
+                st.stage.hide();
                 let _ = ShowWindow(st.wnd, SW_HIDE);
             }
             st.shown = false;
@@ -7985,13 +8006,14 @@ fn click_hit(h: Hit, p: Ponto) {
         escrita_fim();
     }
     match h.id {
+        HitId::PedidoBtn => pedido_clique(h.arg),
         HitId::IaProvPill | HitId::IaModPill | HitId::IaMenu => px_ia_clique(h.id, h.arg),
         HitId::VzLingua | HitId::VzLinguaItem | HitId::VzSo | HitId::VzImporta | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::VzBusca | HitId::VzLimpa => vz_clique(h.id, h.arg),
         HitId::ChatOuvir => px_ouvir(h.arg),
         HitId::TemaIlha => px_tema_escolhe(h.arg),
         HitId::Tab => set_tab(h.arg as usize),
         HitId::PagOrbe if h.arg == 1 => click_hit(Hit { id: HitId::Gear, ..h }, p),
-        HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa => {
+        HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa | HitId::PagSessions => {
             pag_clique(h);
         }
         HitId::MedioBtn => {
@@ -8373,6 +8395,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             }
             return LRESULT(0);
         }
+        WM_IL_PEDIDO => {
+            pedido_chegou(wp.0 == 1);
+            return LRESULT(0);
+        }
         WM_IL_CLAUDE => {
             claude_chegou();
             return LRESULT(0);
@@ -8616,6 +8642,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     if !st.running {
                         paint();
                     }
+                    if st.mode == Mode::Peek {
+                        claude_timers();
+                    }
                 }
                 TM_EQ => {
                     step_bars();
@@ -8631,6 +8660,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                             st.tab = TAB_TIMER;
                         } else if st.mode == Mode::Claude {
                             st.tab = TAB_CLAUDE;
+                            if ia().paginas {
+                                pag().atual = 3;
+                                pag().first_session = 0;
+                            }
                         }
                         st.open_on = true;
                         DE_PASSAGEM.store(true, Ordering::Relaxed);
@@ -8750,7 +8783,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 }
                 TM_PEEK => {
                     let _ = KillTimer(h, TM_PEEK);
-                    if !(st.hover_in && st.mode == Mode::Peek) {
+                    if !(st.hover_in && st.mode == Mode::Peek) && !pedido_ativo() {
                         st.peek_on = false;
                         st.peek = Peek::default();
                         update();
@@ -9112,6 +9145,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 return LRESULT(0); // a IA: só a bolinha e o X respondem ao clique
             }
             if st.mode == Mode::Peek {
+                if pedido_ativo() {
+                    return LRESULT(0);
+                }
                 let click = st.peek.click.take();
                 st.peek_on = false;
                 st.peek = Peek::default();
@@ -9124,6 +9160,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 let _ = KillTimer(h, TM_HOVER);
                 if st.mode == Mode::Claude {
                     st.tab = TAB_CLAUDE;
+                    if ia().paginas {
+                        pag().atual = 3;
+                        pag().first_session = 0;
+                    }
                 }
                 st.open_on = true;
                 update();
@@ -9430,6 +9470,11 @@ pub fn create(hi: HINSTANCE) -> bool {
         std::mem::forget(dt);
         // a faixa invisível do arrasto com a Ilha desligada (issue #40)
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(def_proc), hInstance: hi, lpszClassName: w!("ShellIlhaArrasto"), ..Default::default() });
+        let flags = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        st.stage.surface.hwnd = CreateWindowExW(flags, w!("ShellIlhaArrasto"), w!(""), WS_POPUP, 0, 0, 1, 1, st.wnd, None, hi, None).unwrap_or_default();
+        if !st.stage.surface.hwnd.0.is_null() {
+            apps::ours().push(st.stage.surface.hwnd);
+        }
         st.faixa = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, w!("ShellIlhaArrasto"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
         if !st.faixa.0.is_null() {
             let _ = SetLayeredWindowAttributes(st.faixa, COLORREF(0), 1, LWA_ALPHA);
@@ -9544,8 +9589,9 @@ pub fn reload() {
     CONTORNO.store(shell::setting("ilha_contorno", "0") == "1", Ordering::Relaxed);
     TODOS.store(shell::setting("ilha_monitor", "principal") == "todos", Ordering::Relaxed);
     PRIV_SEM_WACOS.store(shell::setting("privacidade_sem_wacos", "0") == "1", Ordering::Relaxed);
-    st.claude_on = shell::setting("ilha_claude", "0") == "1";
+    st.claude_on = shell::setting("ilha_claude", "0") == "1" || shell::setting("ilha_tamanho", "normal") == "paginas";
     claude_liga();
+    pedido_liga(st.claude_on && st.on && st.foto.is_none());
     let th = theme_now();
     if th != st.theme || st.fonts.is_none() {
         st.theme = th;
@@ -9573,6 +9619,7 @@ pub fn reload() {
         // trocou de estilo: some e volta no outro formato
         st.style = ns;
         unsafe {
+            st.stage.hide();
             let _ = ShowWindow(st.wnd, SW_HIDE);
         }
         st.shown = false;
@@ -9715,6 +9762,7 @@ fn hide_now() {
             st.running = false;
             ui::frame_clock(st.wnd, WM_IL_FRAME, false);
         }
+        st.stage.hide();
         let _ = ShowWindow(st.wnd, SW_HIDE);
     }
     st.shown = false;
@@ -9952,6 +10000,8 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
         "musica" => st.m = musica(),
         m if m.starts_with("paginas") => {
             ia().paginas = true;
+            st.claude_on = true;
+            st.cl = crate::ilha_claude::exemplo();
             st.m = musica();
             st.open_on = true;
             for c in ["#FF6B3D", "https://www.tryonenotch.com/vi", "\u{1}C:\\Users\\Minh\\Downloads\\bao-gia-TL.pdf\nC:\\Users\\Minh\\Downloads\\hop-dong.docx", "fn draw_paginas(dc: &DC) {\n    pag_topo(dc);\n}", "Họp nhóm lúc 20:30, nhớ mang laptop và bản in báo cáo"] {
@@ -9960,9 +10010,11 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
             pag().atual = match m {
                 "paginas-clip" => 0,
                 "paginas-agenda" => 2,
-                "paginas-ia" => 3,
+                "paginas-ia" | "paginas-sessions" | "paginas-recent" => 3,
                 _ => 1,
             };
+            pag().sessions = m != "paginas-ia";
+            if m == "paginas-recent" { st.cl.vivas.clear(); }
             pag().at = -1e9;
         }
         "aberta" => {
@@ -10001,6 +10053,24 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
             st.peek = Peek { title: "olá".into(), ola: true, ..Default::default() };
             st.peek_on = true;
         }
+        "pedido-bash" | "pedido-pergunta" | "pedido-plano" => {
+            st.claude_on = true;
+            pedido_exemplo(modo);
+            st.peek_on = true;
+        }
+        "agente-fim" | "agente-fim-codex" => {
+            st.claude_on = true;
+            st.cl = crate::ilha_claude::exemplo();
+            let codex = modo == "agente-fim-codex";
+            st.peek = Peek {
+                title: tr(if codex { "Codex terminou" } else { "Claude terminou" }),
+                sub: if codex { "api-server · 4m 07s".into() } else { "Fix login bug · web · 5m 12s".into() },
+                glyph: if codex { PEEK_CODEX } else { PEEK_CLAUDE },
+                color: agente_cor(codex),
+                ..Default::default()
+            };
+            st.peek_on = true;
+        }
         // o Claude na Ilha: trabalhando (fechada), com música, a aba aberta e a seção do painel grande; com --exemplo,
         // números inventados; sem, os do PC (uma leitura só dos arquivos locais)
         "claude" | "claude-musica" | "claude-aberta" | "claude-painel" => {
@@ -10036,6 +10106,20 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
         }
         _ => {}
     }
+    if crate::foto::exemplo() {
+        let activity = match shell::setting("agent_activity", "").as_str() {
+            "start" => Activity::Starting,
+            "think" => Activity::Thinking,
+            "read" => Activity::Reading,
+            "edit" => Activity::Editing,
+            "run" => Activity::Running,
+            "ask" => Activity::Asking,
+            "approve" => Activity::Approval,
+            "reply" => Activity::Responding,
+            _ => Activity::Working,
+        };
+        for v in &mut st.cl.vivas { v.activity = activity; }
+    }
     st.foto = Some((((tela_w - wmax()) / 2.0) * k, 0.0)); // o painel grande alarga a janela
     st.bars = [0.55, 0.8, 0.4, 0.65];
     st.mode = want();
@@ -10057,6 +10141,10 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
 include!("ilha_painel.rs");
 include!("ilha_claude_ui.rs");
 include!("ilha_paginas.rs");
+include!("ilha_sessions.rs");
+include!("ilha_agentes.rs");
+include!("ilha_agent_motion.rs");
+include!("ilha_pedido.rs");
 
 #[cfg(test)]
 mod lyrics_seek_tests {

@@ -84,6 +84,9 @@ impl Provedor {
 /// uma sessão de um agente (uma conversa do Claude Code com os subagentes dela, ou uma conversa do Codex)
 #[derive(Clone, Default)]
 pub struct Sessao {
+    pub id: String,
+    pub preview: String,
+    pub turns: usize,
     pub provedor: &'static str,
     /// o título dado pelo próprio agente, senão a pasta do projeto
     pub titulo: String,
@@ -104,6 +107,7 @@ impl Sessao {
 
 #[derive(Clone, Default)]
 pub struct Resumo {
+    pub history: Vec<Sessao>,
     pub agora: i64,
     pub claude: Option<Provedor>,
     pub codex: Option<Provedor>,
@@ -144,6 +148,14 @@ static RESUMO: Mutex<Option<Arc<Resumo>>> = Mutex::new(None);
 static GERACAO: AtomicU64 = AtomicU64::new(0);
 static VIVA: AtomicBool = AtomicBool::new(false);
 
+static NOTCH_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+pub fn notch_summary() -> Option<Arc<Resumo>> {
+    NOTCH_UNTIL.store(agora() as u64 + 90, Ordering::Relaxed);
+    start();
+    RESUMO.lock().unwrap().clone()
+}
+
 pub fn ligado() -> bool {
     shell::setting("barra_ia", "0") == "1"
 }
@@ -167,25 +179,43 @@ pub fn start() {
     std::thread::spawn(|| {
         let mut e: Option<Estado> = None;
         let mut ultima = None;
+        let mut mode = (false, false);
         loop {
-            if !ligado() {
+            let menu = ligado();
+            let notch = NOTCH_UNTIL.load(Ordering::Relaxed) > agora() as u64;
+            if !menu && !notch {
                 // desligado: nada é lido, a memória dos eventos é solta e a thread termina (a barra a sobe de novo
                 // quando o ajuste voltar a ser ligado)
                 *RESUMO.lock().unwrap() = None;
                 VIVA.store(false, Ordering::SeqCst);
                 return;
             } else if !crate::jogo::vidro_pausado() {
-                let r = e.get_or_insert_with(Estado::novo).passada();
+                if mode != (menu, notch) {
+                    mode = (menu, notch);
+                    e = None;
+                    ultima = None;
+                }
+                let r = e.get_or_insert_with(|| Estado::novo(menu, notch)).passada();
                 let k = r.chave();
                 *RESUMO.lock().unwrap() = Some(Arc::new(r));
                 GERACAO.fetch_add(1, Ordering::Relaxed);
-                if Some(k) != ultima {
+                if menu && Some(k) != ultima {
                     ultima = Some(k);
                     crate::menubar::update_async();
                 }
             }
             // na bateria, lê menos vezes
-            std::thread::sleep(Duration::from_secs(if na_bateria() { 30 } else { 10 }));
+            let interval = match (notch, na_bateria()) {
+                (true, false) => 5,
+                (true, true) | (false, false) => 10,
+                (false, true) => 30,
+            };
+            for _ in 0..interval {
+                std::thread::sleep(Duration::from_secs(1));
+                if !notch && NOTCH_UNTIL.load(Ordering::Relaxed) > agora() as u64 {
+                    break;
+                }
+            }
         }
     });
 }
@@ -247,6 +277,10 @@ struct Amostra {
 
 #[derive(Default)]
 struct EstSessao {
+    child: bool,
+    last_message: i64,
+    preview: String,
+    turns: usize,
     titulo: Option<String>,
     /// renomeada pela pessoa (o título dela vale mais que o do agente)
     proprio: bool,
@@ -259,7 +293,55 @@ struct EstSessao {
     total: Vec<(i64, u64)>,
     ultimo: i64,
 }
+
+fn clean_preview(raw: &str) -> Option<String> {
+    let raw = raw.split_once("## My request:").map_or(raw, |(_, body)| body).trim();
+    if raw.is_empty() || raw.starts_with(['<', '{', '[']) || raw.starts_with("# AGENTS.md") || raw.starts_with("# Files mentioned") {
+        return None;
+    }
+    let mut line = raw.split_whitespace().flat_map(|word| word.chars().chain(std::iter::once(' '))).take(160).collect::<String>();
+    let folded = line.to_lowercase();
+    if ["this is an app-generated", "this session is being continued", "you are a newly spawned", "you are codex",
+        "<system", "<environment_context", "<instructions>", "tool_result", "tool_use", "private key", "authorization:",
+        "password", "mật khẩu", "api_key", "apikey", "api key", "secret", "token=", "token:", "bearer ", "sk-", "ghp-",
+        "ghp_", "github_pat_", "xoxb-", "://", "otp:", "mã xác thực", "token ", "api-key", "access_key", "connectionstring"].iter().any(|term| folded.contains(*term)) {
+        return None;
+    }
+    if line.split_whitespace().any(|word| word.len() >= 32 && word.is_ascii()) {
+        return None;
+    }
+    let len = line.trim_end().len();
+    line.truncate(len);
+    Some(line)
+}
+
 impl EstSessao {
+    fn note(&mut self, ts: i64, user: bool, raw: &str) {
+        if self.child || ts < self.last_message { return; }
+        let Some(preview) = clean_preview(raw) else { return };
+        self.last_message = ts;
+        self.preview = preview;
+        if user { self.turns += 1; }
+    }
+
+    fn claude_message(&mut self, record: &Value, ts: i64) {
+        if record["isSidechain"] == true || record["isMeta"] == true || record["isCompactSummary"] == true || record["message"]["model"] == "<synthetic>" {
+            return;
+        }
+        let user = match record["type"].as_str() {
+            Some("user") => true,
+            Some("assistant") => false,
+            _ => return,
+        };
+        let content = &record["message"]["content"];
+        let text = content.as_str().or_else(|| {
+            let blocks = content.as_array()?;
+            if blocks.iter().any(|b| b["type"] == "tool_result") { return None; }
+            blocks.iter().find(|b| b["type"] == "text")?["text"].as_str()
+        });
+        if let Some(t) = text { self.note(ts, user, t); }
+    }
+
     fn soma(&mut self, ts: i64, tok: u64) {
         self.recentes.push((ts, tok));
         self.total.push((ts, tok));
@@ -275,6 +357,8 @@ enum Fonte {
 }
 
 struct Estado {
+    menu: bool,
+    notch: bool,
     casa: PathBuf,
     /// chave "c:<sessionId>" (Claude) / "x:<id da conversa>" (Codex) / "a:<id da conversa>" (Antigravity)
     sessoes: HashMap<String, EstSessao>,
@@ -296,8 +380,10 @@ struct Estado {
     quentes: Vec<(PathBuf, Fonte)>,
 }
 impl Estado {
-    fn novo() -> Estado {
+    fn novo(menu: bool, notch: bool) -> Estado {
         Estado {
+            menu,
+            notch,
             casa: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default(),
             sessoes: HashMap::new(),
             codex_ids: HashMap::new(),
@@ -316,11 +402,11 @@ impl Estado {
     }
     fn passada(&mut self) -> Resumo {
         let agora = agora();
-        let desde = SystemTime::now() - Duration::from_secs(GUARDA_S as u64);
+        let desde = SystemTime::now() - Duration::from_secs(if self.menu { GUARDA_S as u64 } else { 86400 });
         let dir_claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| self.casa.join(".claude")).join("projects");
         let dir_codex = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| self.casa.join(".codex")).join("sessions");
         let dir_agy = self.casa.join(".gemini").join("antigravity").join("brain");
-        let (tem_claude, tem_codex, tem_agy) = (dir_claude.is_dir(), dir_codex.is_dir(), dir_agy.is_dir());
+        let (tem_claude, tem_codex, tem_agy) = (dir_claude.is_dir(), dir_codex.is_dir(), self.menu && dir_agy.is_dir());
         // varrer as pastas (centenas de projetos, quase todos só com memory/) custa caro: a varredura completa, que
         // acha os logs novos, roda a cada VARRER_A_CADA passadas; entre elas só os logs escritos há pouco são relidos
         self.desde_varrer = self.desde_varrer.saturating_add(1);
@@ -384,7 +470,8 @@ impl Estado {
         for (chave, st) in self.sessoes.iter_mut() {
             st.recentes.retain(|e| e.0 >= agora - 1800);
             st.total.retain(|e| e.0 >= corte);
-            if st.recentes.is_empty() {
+            let include = self.notch && !chave.starts_with("a:") && !st.child && st.last_message.max(st.ultimo) >= agora - 86400;
+            if !include && st.recentes.is_empty() {
                 continue;
             }
             let (provedor_nome, titulo) = if let Some(id) = chave.strip_prefix("x:") {
@@ -395,7 +482,10 @@ impl Estado {
                 ("Claude Code", st.titulo.clone())
             };
             let projeto = st.cwd.as_deref().map(nome_da_pasta).unwrap_or_default();
-            r.sessoes.push(Sessao {
+            let mut session = Sessao {
+                id: chave[2..].to_string(),
+                turns: st.turns,
+                preview: st.preview.clone(),
                 provedor: provedor_nome,
                 titulo: titulo.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| if projeto.is_empty() { tr("Sessão") } else { projeto.clone() }),
                 projeto,
@@ -405,8 +495,18 @@ impl Estado {
                 tok5: st.recentes.iter().filter(|e| e.0 >= agora - 300).map(|e| e.1).sum(),
                 tok30: st.recentes.iter().map(|e| e.1).sum(),
                 total: st.total.iter().map(|e| e.1).sum(),
-            });
+            };
+            if !st.recentes.is_empty() {
+                r.sessoes.push(session.clone());
+            }
+            if include {
+                session.ultimo = session.ultimo.max(st.last_message);
+                session.titulo = clean_preview(&session.titulo).unwrap_or_else(|| session.projeto.clone());
+                r.history.push(session);
+            }
         }
+        r.history.sort_by(|a, b| b.ultimo.cmp(&a.ultimo).then_with(|| a.id.cmp(&b.id)));
+        r.history.truncate(30);
         r.sessoes.sort_by(|a, b| b.ultimo.cmp(&a.ultimo));
         if tem_claude && !self.claude.is_empty() {
             // sem o bloco de 5 horas: só os registros deste PC entram na conta (a mesma conta usada em outro lugar
@@ -474,10 +574,15 @@ impl Estado {
             }
             return;
         }
-        if !s.contains("\"type\":\"assistant\"") || !s.contains("\"usage\"") {
-            return;
-        }
+        let usage = s.contains("\"type\":\"assistant\"") && s.contains("\"usage\"");
+        let message = self.notch && s.len() < 512 * 1024 && (s.contains("\"type\":\"user\"") || s.contains("\"type\":\"assistant\""));
+        if !usage && !message { return; }
         let Ok(v) = serde_json::from_str::<Value>(s) else { return };
+        if message {
+            if let (Some(id), Some(ts)) = (v["sessionId"].as_str(), v["timestamp"].as_str().and_then(iso)) {
+                self.sessoes.entry(format!("c:{id}")).or_default().claude_message(&v, ts);
+            }
+        }
         let m = &v["message"];
         let u = &m["usage"];
         if v["type"] != "assistant" || !u.is_object() {
@@ -518,6 +623,7 @@ impl Estado {
                     if let Some(id) = pl["id"].as_str() {
                         self.codex_ids.insert(p.to_path_buf(), id.to_string());
                         let st = self.sessoes.entry(format!("x:{id}")).or_default();
+                        st.child = pl["source"].get("subagent").is_some() || pl["source"] == "subagent";
                         st.cwd = pl["cwd"].as_str().map(String::from);
                         st.ramo = pl["git"]["branch"].as_str().map(String::from);
                     }
@@ -533,11 +639,15 @@ impl Estado {
             }
             return;
         }
-        if !s.contains("\"token_count\"") {
-            return;
-        }
+        let message = self.notch && s.len() < 512 * 1024 && (s.contains("\"user_message\"") || s.contains("\"agent_message\""));
+        if !message && !s.contains("\"token_count\"") { return; }
         let Ok(v) = serde_json::from_str::<Value>(s) else { return };
         let pl = &v["payload"];
+        if message && v["type"] == "event_msg" && matches!(pl["type"].as_str(), Some("user_message" | "agent_message")) {
+            if let (Some(id), Some(ts), Some(t)) = (self.codex_ids.get(p), v["timestamp"].as_str().and_then(iso), pl["message"].as_str()) {
+                self.sessoes.entry(format!("x:{id}")).or_default().note(ts, pl["type"] == "user_message", t);
+            }
+        }
         if pl["type"] != "token_count" {
             return;
         }
@@ -810,5 +920,51 @@ pub fn pct(v: f64) -> String {
         format!("%{v:.0}")
     } else {
         format!("{v:.0}%")
+    }
+}
+#[cfg(test)]
+mod notch_history_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn codex_only_shows_conversation_events_from_parent_sessions() {
+        let mut reader = Estado::novo(false, true);
+        let file = Path::new("example.jsonl");
+        for source in [json!("desktop"), json!({"subagent": {"thread_spawn": {}}})] {
+            let is_child = source.is_object();
+            let id = if is_child { "child" } else { "parent" };
+            reader.linha_codex(&json!({"type":"session_meta","payload":{"source":source,"id":id}}).to_string(), file);
+            for (kind, message) in [("user_message", "Please edit"), ("agent_message", "Done\n  now"), ("agent_reasoning", "internal")] {
+                let record = json!({"timestamp":"2026-12-17T03:00:00Z","type":"event_msg","payload":{"type":kind,"message":message}});
+                reader.linha_codex(&record.to_string(), file);
+            }
+            let st = &reader.sessoes[&format!("x:{id}")];
+            assert_eq!(st.child, is_child);
+            assert_eq!(st.turns, if is_child { 0 } else { 1 });
+            assert_eq!(st.preview, if is_child { "" } else { "Done now" });
+        }
+    }
+
+    #[test]
+    fn claude_excludes_sidechains_tool_results_and_internal_blocks() {
+        let mut st = EstSessao::default();
+        st.claude_message(&json!({"type":"user","message":{"content":"Please check"}}), 20);
+        st.claude_message(&json!({"type":"user","message":{"content":[{"type":"tool_result","content":"internal"}]}}), 21);
+        st.claude_message(&json!({"type":"assistant","isSidechain":true,"message":{"content":"child"}}), 22);
+        st.claude_message(&json!({"type":"assistant","message":{"content":[{"type":"thinking","text":"internal"}]}}), 23);
+        assert_eq!(st.turns, 1);
+        assert_eq!(st.preview, "Please check");
+        st.claude_message(&json!({"type":"assistant","message":{"content":[{"type":"text","text":"All done"}]}}), 24);
+        assert_eq!(st.preview, "All done");
+    }
+
+    #[test]
+    fn preview_is_bounded_and_omits_context_and_sensitive_material() {
+        for line in ["<environment_context>…", "# AGENTS.md instructions", "Authorization: Bearer sample", "password=example", "api_key=example"] {
+            assert!(clean_preview(line).is_none());
+        }
+        assert_eq!(clean_preview("## My request:\n  Chỉnh  lại").as_deref(), Some("Chỉnh lại"));
+        assert_eq!(clean_preview(&"đ".repeat(180)).unwrap().chars().count(), 160);
     }
 }
