@@ -594,6 +594,50 @@ fn eventos(de: i64, ate: i64) -> Vec<Ev> {
     v.sort_by_key(|e| e.ini);
     v
 }
+pub struct DiaIlha {
+    pub dow: i32,
+    pub dia: i32,
+    pub hoje: bool,
+    pub eventos: usize,
+}
+pub struct AgendaIlha {
+    pub dias: Vec<DiaIlha>,
+    pub proximos: Vec<(String, String)>,
+}
+pub fn agenda_ilha() -> AgendaIlha {
+    let st = unsafe { GetLocalTime() };
+    let base = dias_de(st.wYear as i64, st.wMonth as i64, st.wDay as i64);
+    let dow0 = (st.wDayOfWeek as i64 + 6) % 7;
+    let agora = epoch_min();
+    let todos = eventos(meia_noite(-dow0), meia_noite(14));
+    let mut dias = Vec::new();
+    for i in 0..7i64 {
+        let ini = meia_noite(i - dow0);
+        let fim = meia_noite(i - dow0 + 1);
+        let n = todos.iter().filter(|e| e.ini >= ini && e.ini < fim).count();
+        let dia = dia_do_mes(base + i - dow0);
+        dias.push(DiaIlha { dow: ((i + 1) % 7) as i32, dia, hoje: i == dow0, eventos: n });
+    }
+    let amanha = meia_noite(1);
+    let proximos = todos
+        .iter()
+        .filter(|e| e.ini >= agora || (e.dia && e.ini >= meia_noite(0)))
+        .take(3)
+        .map(|e| {
+            let q = if e.ini >= meia_noite(0) && e.ini < amanha {
+                if e.dia { tr("Hoje") } else { hm(e.ini) }
+            } else {
+                let d = (e.ini + fuso_min()).div_euclid(1440);
+                format!("{} {}", dia_do_mes(d), if e.dia { String::new() } else { hm(e.ini) })
+            };
+            (q.trim().to_string(), e.titulo.clone())
+        })
+        .collect();
+    AgendaIlha { dias, proximos }
+}
+fn dia_do_mes(dias: i64) -> i32 {
+    data_de(dias).2 as i32
+}
 #[derive(Default)]
 pub struct ResumoDia {
     pub eventos_hoje: usize,
