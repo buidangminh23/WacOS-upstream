@@ -721,7 +721,7 @@ fn agentes_anima() -> bool {
         return false;
     }
     if st.mode == Mode::Peek {
-        return matches!(st.peek.glyph, PEEK_CLAUDE | PEEK_CODEX) && anim::now() - st.mode_at < if st.peek.glyph == PEEK_CLAUDE { 4800.0 } else { 1400.0 };
+        return pedido_ativo() || matches!(st.peek.glyph, PEEK_CLAUDE | PEEK_CODEX) && anim::now() - st.mode_at < if st.peek.glyph == PEEK_CLAUDE { 4800.0 } else { 1400.0 };
     }
     st.mode == Mode::Open && ia().paginas && pag().atual == 3 && !st.cl.vivas.is_empty()
 }
