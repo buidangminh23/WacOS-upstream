@@ -51,13 +51,16 @@ fn session_action(action: i32) {
         }
         WARDROBE_PREV => return wardrobe_step(-1),
         WARDROBE_NEXT => return wardrobe_step(1),
+        WARDROBE_PAUSE => p.show_paused = !p.show_paused,
         WARDROBE_AUTO => {
             p.suit_choice = None;
-            p.suit_since = None;
+            p.show_paused = false;
+            s().stage.clock = ShowClock::default();
         }
         id if id >= WARDROBE_PICK && (id - WARDROBE_PICK) < HEROES.len() as i32 => {
             p.suit_choice = Some((id - WARDROBE_PICK) as usize);
-            p.suit_since = Some(claude_agora_ms());
+            p.show_paused = false;
+            s().stage.clock = ShowClock::default();
         }
         _ => return,
     }
@@ -116,6 +119,7 @@ const WARDROBE_NEXT: i32 = 12;
 const WARDROBE_AUTO: i32 = 13;
 const WARDROBE_DUEL: i32 = 14;
 const TEAM_COUNT: usize = 5;
+const WARDROBE_PAUSE: i32 = 15;
 const WARDROBE_PICK: i32 = 20;
 const WARDROBE_PAGES: usize = HEROES.len().div_ceil(8);
 
@@ -177,8 +181,29 @@ unsafe fn wardrobe_grid(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: R
     }
     label(play.left+25.0,54.0,if duel {"Suits"} else {"Duels"},WHITE);
     add_hit(HitId::PagSessions,play,WARDROBE_DUEL);
+    let pause_x = play.right + 22.0;
+    let pause = around(pause_x, cy, 28.0, 20.0);
+    pag_capsula(dc, br, pause, if p.show_paused || is_hot(WARDROBE_PAUSE) { 0.23 } else { 0.1 });
+    br.SetColor(&tinta(&if p.show_paused { gold } else { WHITE }));
+    if p.show_paused {
+        poligono(dc,br,&[pt(pause_x-2.6,cy-4.0),pt(pause_x+4.2,cy),pt(pause_x-2.6,cy+4.0)]);
+    } else {
+        for dx in [-2.25, 2.25] {
+            dc.FillRoundedRectangle(&comum::rr(around(pause_x+dx,cy,2.45,8.0),0.75,0.75),br);
+        }
+    }
+    add_hit(HitId::PagSessions, pause, WARDROBE_PAUSE);
     if let Some(hero) = selected.and_then(|idx| HEROES.get(idx)) {
-        label(play.right + 11.0, right - play.right - 112.0, hero.name(), gold);
+        label(pause.right + 10.0, right - pause.right - 112.0, hero.name(), gold);
+    }
+    if let Some(start) = p.duel_since {
+        if !anim::reduce_motion() && s().foto.is_none() {
+            let steps = ((anim::now() - start)/SCENE_MS) as usize;
+            if steps > 0 {
+                p.duel_index = (p.duel_index + steps) % TEAM_COUNT;
+                p.duel_since = Some(start + steps as f64 * SCENE_MS);
+            }
+        }
     }
     let counter = if duel {format!("{} / {}", p.duel_index + 1, TEAM_COUNT)} else {format!("{} / {}", page + 1, WARDROBE_PAGES)};
     text(dc, br, &counter, &fonte_c(11.25), around(right - 47.0, cy, 42.0, 20.0), soft);
@@ -195,7 +220,7 @@ unsafe fn wardrobe_grid(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: R
         let selected = selected.and_then(|i| HEROES.get(i).copied());
         let (first,second) = team_pair(index,selected);
         let t = if s().foto.is_some() { claude_tempo().unwrap_or(1400.0) } else { anim::now() - start };
-        let u = if anim::reduce_motion() {0.43} else {(t.rem_euclid(5400.0)/5400.0) as f32};
+        let u = if anim::reduce_motion() {0.43} else {(t.rem_euclid(SCENE_MS)/SCENE_MS) as f32};
         let cx = (left+right)*0.5;
         let top = b.top+26.0;
         let mut old=mat::ident();

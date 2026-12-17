@@ -23,7 +23,7 @@ struct Paginas {
     duel_since: Option<f64>,
     duel_index: usize,
     suit_choice: Option<usize>,
-    suit_since: Option<i64>,
+    show_paused: bool,
 }
 static PAG: Global<Paginas> = Global::new(Paginas {
     atual: 1,
@@ -41,7 +41,7 @@ static PAG: Global<Paginas> = Global::new(Paginas {
     duel_since: None,
     duel_index: 0,
     suit_choice: None,
-    suit_since: None,
+    show_paused: false,
 });
 fn pag() -> &'static mut Paginas {
     PAG.get()

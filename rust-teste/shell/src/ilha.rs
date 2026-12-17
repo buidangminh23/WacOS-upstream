@@ -7678,9 +7678,7 @@ fn paint() {
         st.art = if st.m.art.is_empty() { None } else { ui::bitmap(&dc.cast().unwrap(), st.m.aw, st.m.ah, &st.m.art) };
     }
     unsafe {
-        let outside = st.mode == Mode::Claude && st.claude_on && !st.running && st.a.x > 0.98
-            && st.stage.paint(&dc, st.wnd, shape_rect(), k, &st.cl.vivas, st.foto.is_some());
-        if !outside { st.stage.hide(); }
+        paint_outside(st.foto.is_some().then_some(&dc));
         paint_on(&dc);
     }
     // o buffer tem o tamanho máximo da Ilha (~1000x650 px), mas só a forma aparece: com a forma parada (o equalizador e
@@ -8639,7 +8637,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     }
                 }
                 TM_CLAUDE => {
-                    if !st.running {
+                    if !st.running && matches!(st.mode, Mode::Idle | Mode::Timer | Mode::Media) && !claude_anima() {
+                        paint_outside(None);
+                    } else if !st.running {
                         paint();
                     }
                     if st.mode == Mode::Peek {
@@ -9768,6 +9768,7 @@ fn hide_now() {
         let _ = ShowWindow(st.wnd, SW_HIDE);
     }
     st.shown = false;
+    claude_timers();
     st.rgn = RECT::default();
     // com ilha_vidro=1 o fundo de vidro é outra janela: só o vidro_segue a esconde, e o caminho que o chama
     // (fim da animação para Hidden) não roda aqui, porque o modo já foi trocado à força. Sem isto a pílula de
