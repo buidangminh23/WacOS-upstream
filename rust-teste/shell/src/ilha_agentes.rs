@@ -1,4 +1,4 @@
-const CODEX_COR: Cor = Cor { r: 0.94, g: 0.95, b: 0.97, a: 1.0 };
+const CODEX_COR: Cor = Cor { r: 0.67, g: 0.74, b: 1.0, a: 1.0 };
 const PEEK_CLAUDE: u16 = 0xC1AD;
 const PEEK_CODEX: u16 = 0xC0DE;
 static FIM_VISTO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -19,12 +19,14 @@ fn agente_hash(id: &str) -> f64 {
 }
 
 fn agente_largura(codex: bool, p: f32) -> f32 {
-    if codex { 13.0 * p } else { 16.0 * p }
+    if codex { 10.75 * p } else { 16.0 * p }
 }
 
-unsafe fn codex_logo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, center: Ponto, size: f32) {
+unsafe fn codex_cloud(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, center: Ponto, size: f32, pose: &AgentPose) {
     let unit = size / 16.0;
-    let point = |x: f32, y: f32| pt(center.x + x * unit, center.y + y * unit);
+    let ux = unit * (1.0 + 0.55 * pose.squash);
+    let uy = unit * (1.0 - pose.squash);
+    let point = |x: f32, y: f32| pt(center.x + x * ux, center.y + y * uy);
     let blue = degrade(dc, point(-1.0, -8.0), point(1.0, 8.0), &[
         (0.0, agent_color(0xc4c5ff, 1.0)),
         (0.52, agent_color(0x89a5ff, 1.0)),
@@ -33,18 +35,23 @@ unsafe fn codex_logo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, center:
     br.SetColor(&agent_color(0x899eff, 1.0));
     for (x, y, r) in [(-1.1, -3.7, 4.15), (2.9, -2.85, 4.0), (3.45, 1.6, 4.3),
         (0.6, 3.65, 4.2), (-3.1, 2.8, 3.9), (-3.65, -1.1, 4.3), (0.0, 0.0, 6.6)] {
-        let bubble = ell(point(x, y), r * unit, r * unit);
+        let bubble = ell(point(x, y), r * ux, r * uy);
         if let Some(fill) = &blue {
             dc.FillEllipse(&bubble, fill);
         } else {
             dc.FillEllipse(&bubble, br);
         }
     }
-    br.SetColor(&agent_color(0x081335, 1.0));
     let style = redondo();
-    for (x, y, x2, y2) in [(-3.65, -2.1, -2.0, 0.0), (-2.0, 0.0, -3.65, 2.1), (0.5, 2.1, 3.8, 2.1)] {
-        dc.DrawLine(point(x, y), point(x2, y2), br, 1.25 * unit, style.as_ref());
+    let eye = |x: f32, y: f32| point(x + pose.gaze, y - 0.33 * pose.wave);
+    let span = 2.1 * (1.0 - pose.blink);
+    let stroke = (1.32 * unit).max(1.0);
+    br.SetColor(&agent_color(0x080e27, 1.0));
+    for y in [-span, span] {
+        dc.DrawLine(eye(-3.65, y), eye(-2.0, 0.0), br, stroke, style.as_ref());
     }
+    br.SetColor(&agent_color(0x080e27, 1.0 - 0.38 * pose.pulse));
+    dc.DrawLine(eye(0.5, 2.1), eye(3.8, 2.1), br, stroke, style.as_ref());
 }
 
 unsafe fn claude_logo_path(dc: &ID2D1DeviceContext) -> Option<ID2D1PathGeometry1> {
@@ -57,7 +64,7 @@ unsafe fn claude_logo_path(dc: &ID2D1DeviceContext) -> Option<ID2D1PathGeometry1
 
 unsafe fn agent_logo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, codex: bool, center: Ponto, size: f32) {
     if codex {
-        codex_logo(dc, br, center, size);
+        codex_cloud(dc, br, center, size, &AgentPose::default());
         return;
     }
     static LOGOS: Global<Option<HashMap<usize, Option<ID2D1PathGeometry1>>>> = Global::new(None);
@@ -191,27 +198,6 @@ impl AgentSprite<'_> {
             b(-light * 0.5, y + 0.31 * height, light, light * pose.typing, 0x87e4ff);
         }
     }
-
-    unsafe fn cloud(&self, pose: &AgentPose) {
-        let b = |x, y, w, h, color| self.block(x, y, w, h, color);
-        b(-3.5, 7.0, 2.0, 2.4 + 0.35 * pose.stride - 0.52 * pose.wave, 0xe3eaff);
-        b(1.75, 7.0, 2.0, 2.0 - 0.35 * pose.stride - 0.52 * pose.wave, 0xd8e4fb);
-        b(-5.5, 2.1, 11.0, 6.3, 0xbbcef0);
-        b(-6.5, 3.1, 13.0, 4.35, 0xddeaff);
-        b(-5.5, 2.1, 11.0, 5.65, 0xf5f8ff);
-        b(-6.5, 3.1, 12.6, 3.75, 0xf5f8ff);
-        b(-4.5, 1.1, 7.8, 5.3, 0xffffff);
-        b(-3.5, 0.1, 5.25, 4.0, 0xffffff);
-        b(-5.5, 2.1, 6.5, 4.5, 0xffffff);
-        b(2.6, 1.8, 1.95, 1.8, 0xf5f8ff);
-        let x = -3.6 + pose.gaze;
-        let span = 1.22 * (1.0 - pose.blink);
-        for (dx, dy) in [(0.0, -span), (1.28, 0.0), (0.0, span)] {
-            b(x + dx, 4.02 + dy, 1.28, 1.22, 0x101725);
-        }
-        b(x + 3.65, 5.24, 3.3, 1.22, 0x101725);
-        b(x + 3.65, 5.24, 3.3 * pose.pulse, 1.22, 0x295baa);
-    }
 }
 
 unsafe fn agente_mascote(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, codex: bool, cx: f32, base: f32, p: f32, g: Gesto, t: Option<f64>, fase: f64) {
@@ -219,10 +205,11 @@ unsafe fn agente_mascote(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, cod
     let pose = agent_pose(codex, g, seconds);
     let y_unit = p * (1.0 - pose.squash);
     let top = base - 10.0 * y_unit - pose.lift * p;
-    let sprite = AgentSprite { dc, brush: br, cx, top, x_unit: p * (1.0 + 0.55 * pose.squash), y_unit };
     if codex {
-        sprite.cloud(&pose);
+        let size = if p >= 1.5 { 12.0 * p } else { agente_largura(true, p) };
+        codex_cloud(dc, br, pt(cx, top + 5.0 * y_unit), size, &pose);
     } else {
+        let sprite = AgentSprite { dc, brush: br, cx, top, x_unit: p * (1.0 + 0.55 * pose.squash), y_unit };
         sprite.crab(&pose);
     }
     if g == Gesto::Espia {
@@ -307,7 +294,7 @@ unsafe fn agente_peek_icone(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, 
     let codex = glyph == PEEK_CODEX;
     let time = if s().foto.is_some() { claude_tempo() } else if anim::reduce_motion() { None } else { Some(elapsed) };
     let t = time.unwrap_or(2000.0) as f32 * 0.001;
-    let accent = if codex { 0x83caff } else { 0xff9b6c };
+    let accent = if codex { 0x929aff } else { 0xff9b6c };
     let burst = ((t - 0.30) / 0.98).clamp(0.0, 1.0);
     if burst > 0.0 && burst < 1.0 {
         let spread = 1.0 - (1.0 - burst).powi(3);
@@ -361,9 +348,8 @@ unsafe fn agentes_fechada(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, wi
         return;
     }
     for v in &tipos {
-        let unit = if v.codex { p * 1.055 } else { p };
-        let w = agente_largura(v.codex, unit);
-        agente_mascote(dc, br, v.codex, x + w / 2.0, base, unit, Gesto::Trabalha, t, agente_hash(&v.id));
+        let w = agente_largura(v.codex, p);
+        agente_mascote(dc, br, v.codex, x + w / 2.0, base, p, Gesto::Trabalha, t, agente_hash(&v.id));
         x += w + 4.0;
     }
     if vivas.len() > tipos.len() {
@@ -421,6 +407,16 @@ mod agent_motion_tests {
                 }
             }
             assert!(agent_pose(codex, Gesto::Pula, Some(0.57)).lift > 2.0);
+        }
+    }
+
+    #[test]
+    fn cloud_clears_the_closed_pill_border() {
+        let unit = 22.0 * 0.064;
+        let radius = super::agente_largura(true, unit) / 2.0;
+        for frame in 0..=480 {
+            let pose = agent_pose(true, Gesto::Trabalha, Some(frame as f64 / 100.0));
+            assert!(pose.lift.abs() * unit + radius < 9.0);
         }
     }
 
