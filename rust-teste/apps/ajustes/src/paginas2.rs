@@ -624,23 +624,25 @@ pub fn ilha_dinamica() -> Page {
     let on = setting("ilha", "0") == "1";
     if on {
         // estilo: notch (entalhe grudado no topo), ilha (pílula sempre na barra) ou só quando acontece algo
-        ilha.push(popup("Estilo", &["Notch", "Ilha", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
+        ilha.push(popup("Estilo", &["Notch", "Ilha", "Ilha com borda", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
             "ilha" => 1,
-            "notificacao" => 2,
+            "vien" => 2,
+            "notificacao" => 3,
             _ => 0,
         }, |i| set_setting("ilha_estilo", match i {
             1 => "ilha",
-            2 => "notificacao",
+            2 => "vien",
+            3 => "notificacao",
             _ => "notch",
         })));
         // o tamanho da ilha aberta (normal, compacto com visualizador integrado, médio com painel compacto, ou grande)
-        ilha.push(popup("Tamanho ao abrir", &["Normal", "Compacto (visualizador)", "Médio (painel compacto)", "Grande (painel com barra lateral)"], || match setting("ilha_tamanho", "normal").as_str() {
+        ilha.push(popup("Tamanho ao abrir", &["Normal", "Compacto (visualizador)", "Médio (painel compacto)", "Grande (painel com barra lateral)", "Páginas (estilo OneNotch)"], || match setting("ilha_tamanho", "normal").as_str() {
             "compacto" => 1,
             "medio" => 2,
             "grande" => 3,
             _ => 0,
         }, |i| {
-            set_setting("ilha_tamanho", match i { 1 => "compacto", 2 => "medio", 3 => "grande", _ => "normal" })
+            set_setting("ilha_tamanho", match i { 1 => "compacto", 2 => "medio", 3 => "grande", 4 => "paginas", _ => "normal" })
         }));
         ilha.push(toggle("Abrir ao passar o ponteiro", is1("ilha_passar", "1"), flag_set_rb("ilha_passar"), ""));
         // Discord (Grizzly, 04/12/2026): a ilha ficava escondida atrás da barra do monitor; desce a ilha (0 = no topo)

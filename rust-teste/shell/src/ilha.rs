@@ -225,6 +225,8 @@ const K_MEDIO_MENU: u64 = 0xA100_0000_0000_0050;
 fn wmax() -> f32 {
     if ia().grande {
         WMAX0.max(panel_w() + 38.0 + 40.0)
+    } else if ia().paginas {
+        WMAX0.max(PAG_W + 38.0 + 40.0)
     } else if ia().medio {
         WMAX0.max(MEDIO_W + 38.0 + 40.0)
     } else {
@@ -234,6 +236,8 @@ fn wmax() -> f32 {
 fn hmax() -> f32 {
     if ia().grande {
         HMAX0.max(s().bar_pt + 40.0 + panel_h() + 30.0)
+    } else if ia().paginas {
+        HMAX0.max(s().bar_pt + PAG_H + 64.0 + 40.0)
     } else if ia().medio {
         HMAX0.max(s().bar_pt + MEDIO_H + 64.0)
     } else {
@@ -405,6 +409,10 @@ enum HitId {
     MedioBtn,
     MedioBg,
     MedioTab,
+    PagAba,
+    PagFiltro,
+    PagOrbe,
+    PagTarefa,
 }
 #[derive(Clone, Copy)]
 struct Hit {
@@ -677,6 +685,7 @@ fn escala_ilha() -> f32 {
 }
 /// Discord (3mk): o fio claro em volta da ilha (ilha_contorno, desligado por padrão)
 static CONTORNO: AtomicBool = AtomicBool::new(false);
+static VIEN: AtomicBool = AtomicBool::new(false);
 /// Discord (3mk: "make the notch shows in the both monitors"): ilha_monitor=todos (padrão principal). A ilha é uma só e
 /// acompanha o monitor do ponteiro (o caminho de menor risco: nada de duas cópias com mídia, timer e IA para manter em
 /// sincronia). Ela só troca de monitor parada (nunca aberta, com o ponteiro em cima ou arrastando). MON guarda o monitor
@@ -1985,6 +1994,9 @@ fn size_of(m: Mode) -> Size {
             sz(pw + 38.0, st.bar_pt + ph, 19.0, 24.0)
         };
     }
+    if m == Mode::Open && ia().paginas {
+        return pag_tamanho();
+    }
     if m == Mode::Open && ia().medio {
         let h = MEDIO_H + if st.tab == TAB_HOME { letra_h() } else { 0.0 };
         return if !notch() {
@@ -2093,7 +2105,7 @@ fn update_timers() {
         tick = tick || (st.shown && st.mode == Mode::Open && a.medio && st.tab == TAB_TIMER && st.t_run && !st.t_paused);
         // só o fundo de manchas anda (~0,1 rad/s): 15 quadros por segundo bastam, metade do trabalho de repintar o painel
         let so_fundo = !tick && st.shown && st.mode == Mode::Open && a.grande && px_fundo_animado();
-        crate::espectro::liga(st.shown && st.mode == Mode::Open && ((a.grande && (st.tab == TAB_HOME || (st.tab == TAB_IA && a.sub == SUB_INICIO))) || (a.medio && st.tab == TAB_HOME)) && st.m.has && st.m.playing);
+        crate::espectro::liga(st.shown && st.mode == Mode::Open && ((a.grande && (st.tab == TAB_HOME || (st.tab == TAB_IA && a.sub == SUB_INICIO))) || (a.medio && st.tab == TAB_HOME) || (a.paginas && pag().atual == 1)) && st.m.has && st.m.playing);
         // re-armar a cada chamada (o TM_EQ chama a 33 ms) adiaria um relógio mais lento para sempre: só quando muda
         if (tick || so_fundo) && !crate::leve::tela_apagada() {
             let ms = if so_fundo { if crate::leve::economia() { 132 } else { 66 } } else if crate::leve::economia() { 66 } else { 33 };
@@ -2445,6 +2457,7 @@ struct Ia {
     medio: bool,
     /// menu de seleção de abas aberto na ilha compacta com visualizador
     medio_menu: bool,
+    paginas: bool,
     /// a conversa começou no painel (escrevendo ou no microfone dele): fica nele, sem a barra da IA
     no_painel: bool,
     /// o campo de escrever do painel tem o teclado
@@ -3316,7 +3329,7 @@ fn add_hit(id: HitId, r: RectF, arg: i32) {
 }
 fn hover(id: HitId, arg: i32) -> bool {
     let st = s();
-    st.hover_hit == id && (st.hover_arg == arg || !matches!(id, HitId::Clip | HitId::Shelf | HitId::Tab | HitId::MedioTab | HitId::Preset | HitId::IaSub | HitId::IaItem | HitId::Painel | HitId::MCor | HitId::MOlhos | HitId::MAcess | HitId::MHumor | HitId::MTipo | HitId::Sugestao | HitId::Roda | HitId::TRecente | HitId::Tarefa | HitId::Quick | HitId::ChatMsg | HitId::AjToggle | HitId::AjPagina | HitId::AjCc | HitId::AjSlider | HitId::ConvItem | HitId::ConvApaga | HitId::IaMenu | HitId::VzSo | HitId::VzLinguaItem | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::ChatOuvir | HitId::TemaIlha | HitId::VzPagina | HitId::GuiaPonto | HitId::Fonte | HitId::AjOuvir | HitId::AjWModelo))
+    st.hover_hit == id && (st.hover_arg == arg || !matches!(id, HitId::Clip | HitId::Shelf | HitId::Tab | HitId::MedioTab | HitId::Preset | HitId::IaSub | HitId::IaItem | HitId::Painel | HitId::MCor | HitId::MOlhos | HitId::MAcess | HitId::MHumor | HitId::MTipo | HitId::Sugestao | HitId::Roda | HitId::TRecente | HitId::Tarefa | HitId::Quick | HitId::ChatMsg | HitId::AjToggle | HitId::AjPagina | HitId::AjCc | HitId::AjSlider | HitId::ConvItem | HitId::ConvApaga | HitId::IaMenu | HitId::VzSo | HitId::VzLinguaItem | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::ChatOuvir | HitId::TemaIlha | HitId::VzPagina | HitId::GuiaPonto | HitId::Fonte | HitId::AjOuvir | HitId::AjWModelo | HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa))
 }
 fn layer_op(dc: &ID2D1DeviceContext, op: f32, mask: Option<ID2D1Geometry>, opb: Option<ID2D1Brush>, bounds: RectF) {
     let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: bounds, geometricMask: std::mem::ManuallyDrop::new(mask), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: op, opacityBrush: std::mem::ManuallyDrop::new(opb), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
@@ -7507,6 +7520,7 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
             }
         }
         Mode::Open if ia().grande => draw_painel(dc, br, b, t),
+        Mode::Open if ia().paginas => draw_paginas(dc, br, b, t),
         Mode::Open if ia().medio => draw_medio(dc, br, b, t),
         Mode::Open => {
             let mut old = Default::default();
@@ -7829,6 +7843,12 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext) {
             let r2 = (rad - 0.5).max(0.0);
             dc.DrawRoundedRectangle(&comum::rr(rf(p.left + 0.5, p.top + 0.5, p.right - 0.5, p.bottom - 0.5), r2, r2), &br, 1.0, None);
         }
+        if VIEN.load(Ordering::Relaxed) {
+            let w = 2.0;
+            let r2 = (rad - w / 2.0).max(0.0);
+            br.SetColor(&tinta(&col(0.36, 0.36, 0.37, alpha)));
+            dc.DrawRoundedRectangle(&comum::rr(rf(p.left + w / 2.0, p.top + w / 2.0, p.right - w / 2.0, p.bottom - w / 2.0), r2, r2), &br, w, None);
+        }
     }
     // Discord (3mk, 05/12/2026: "make the notch outlined with white line"): ilha_contorno, desligado por padrão. Um fio
     // de 1 px claro que segue a forma em todos os estados (a mesma geometria animada do corpo); no notch, sem a borda de
@@ -7970,6 +7990,10 @@ fn click_hit(h: Hit, p: Ponto) {
         HitId::ChatOuvir => px_ouvir(h.arg),
         HitId::TemaIlha => px_tema_escolhe(h.arg),
         HitId::Tab => set_tab(h.arg as usize),
+        HitId::PagOrbe if h.arg == 1 => click_hit(Hit { id: HitId::Gear, ..h }, p),
+        HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa => {
+            pag_clique(h);
+        }
         HitId::MedioBtn => {
             ia().medio_menu = !ia().medio_menu;
             start_frames();
@@ -8907,8 +8931,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                 }
             }
         }
+        WM_MOUSEHWHEEL => {
+            if pag_roda(-(((wp.0 >> 16) as u16 as i16) as i32 / 120), true) {
+                return LRESULT(0);
+            }
+        }
         WM_MOUSEWHEEL => {
             if px_roda(wp, l) {
+                return LRESULT(0);
+            }
+            if pag_roda(((wp.0 >> 16) as u16 as i16) as i32 / 120, false) {
                 return LRESULT(0);
             }
             if st.mode == Mode::Open && st.tab == TAB_IA {
@@ -9457,6 +9489,7 @@ pub fn reload() {
         // o tamanho da ilha aberta: normal, compacto (visualizador), painel médio (1,0x) ou painel grande (1,35x)
         let tam = shell::setting("ilha_tamanho", "normal");
         a.medio = tam == "compacto";
+        a.paginas = tam == "paginas";
         a.grande = tam == "grande" || tam == "medio";
         a.panel_z = if tam == "medio" { PANEL_Z_MEDIO } else { PANEL_Z_GRANDE };
         if !a.medio {
@@ -9490,8 +9523,9 @@ pub fn reload() {
         }
     }
     let est = shell::setting("ilha_estilo", "notch");
+    VIEN.store(est == "vien", Ordering::Relaxed);
     let ns = match est.as_str() {
-        "ilha" => Style::Ilha,
+        "ilha" | "vien" => Style::Ilha,
         "notificacao" => Style::Aviso,
         _ => Style::Notch,
     };
@@ -9905,15 +9939,32 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
         _ => (estilo, false),
     };
     VIDRO_FOTO.store(com_vidro, Ordering::Relaxed);
+    VIEN.store(estilo == "vien", Ordering::Relaxed);
     st.style = match estilo {
-        "ilha" => Style::Ilha,
+        "ilha" | "vien" => Style::Ilha,
         "aviso" | "notificacao" => Style::Aviso,
         _ => Style::Notch,
     };
     st.bar_pt = menubar::bar_pt();
+    ia().paginas = shell::setting("ilha_tamanho", "normal") == "paginas";
     let musica = || Media { has: true, playing: true, can_shuffle: true, title: tr("Música de exemplo"), artist: tr("Artista"), tint: col(1.0, 0.55, 0.45, 1.0), pos: 74.0, len: 213.0, ..Default::default() };
     match modo {
         "musica" => st.m = musica(),
+        m if m.starts_with("paginas") => {
+            ia().paginas = true;
+            st.m = musica();
+            st.open_on = true;
+            for c in ["#FF6B3D", "https://www.tryonenotch.com/vi", "\u{1}C:\\Users\\Minh\\Downloads\\bao-gia-TL.pdf\nC:\\Users\\Minh\\Downloads\\hop-dong.docx", "fn draw_paginas(dc: &DC) {\n    pag_topo(dc);\n}", "Họp nhóm lúc 20:30, nhớ mang laptop và bản in báo cáo"] {
+                st.clips.push_front(c.to_string());
+            }
+            pag().atual = match m {
+                "paginas-clip" => 0,
+                "paginas-agenda" => 2,
+                "paginas-ia" => 3,
+                _ => 1,
+            };
+            pag().at = -1e9;
+        }
         "aberta" => {
             st.m = musica();
             st.open_on = true;
@@ -10005,6 +10056,7 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
 // ---- o painel: chat, memória, timer, copiados, Meu PC, Início, edição do campo e molas
 include!("ilha_painel.rs");
 include!("ilha_claude_ui.rs");
+include!("ilha_paginas.rs");
 
 #[cfg(test)]
 mod lyrics_seek_tests {
