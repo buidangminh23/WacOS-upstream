@@ -1,0 +1,591 @@
+use crate::ilha_claude::{Activity, Viva};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Clawd {
+    Still,
+    Wave,
+    Crab,
+    Walk,
+    Jump,
+    Happy,
+    Point,
+    Dance,
+    Peek,
+    Laptop,
+    Pencil,
+    Cloud,
+    CloudStill,
+    Inspect,
+    Race,
+    Soccer,
+    Basketball,
+    Skate,
+    Trumpet,
+    Sail,
+    Voyage,
+}
+
+impl Clawd {
+    fn clip(self) -> (usize, usize, u32, [u16; 4]) {
+        use Clawd::*;
+        match self {
+            Still => (0, 1, 40, [14, 21, 25, 16]),
+            Wave => (1, 17, 1410, [14, 16, 25, 21]),
+            Crab => (18, 20, 1660, [14, 20, 25, 17]),
+            Walk => (38, 28, 2330, [14, 19, 25, 18]),
+            Jump => (66, 21, 1760, [14, 7, 25, 30]),
+            Happy => (87, 21, 1760, [14, 7, 25, 30]),
+            Point => (108, 43, 3580, [14, 16, 29, 21]),
+            Dance => (151, 20, 3330, [14, 20, 25, 17]),
+            Peek => (171, 67, 5580, [0, 20, 13, 17]),
+            Laptop => (238, 43, 3583, [14, 14, 35, 23]),
+            Pencil => (281, 2, 840, [12, 3, 36, 28]),
+            Cloud => (283, 62, 5160, [4, 8, 41, 29]),
+            CloudStill => (345, 1, 40, [5, 13, 35, 24]),
+            Inspect => (346, 113, 9410, [10, 10, 37, 27]),
+            Race => (459, 48, 4010, [1, 4, 51, 33]),
+            Soccer => (507, 61, 5080, [9, 14, 35, 23]),
+            Basketball => (568, 56, 4660, [10, 20, 33, 17]),
+            Skate => (624, 74, 6160, [14, 8, 29, 29]),
+            Trumpet => (698, 81, 6760, [2, 16, 50, 21]),
+            Sail => (779, 11, 1760, [9, 7, 40, 30]),
+            Voyage => (790, 68, 5660, [9, 7, 40, 30]),
+        }
+    }
+
+    fn source(self, ms: u32) -> RectF {
+        let (start, count, duration, [left, top, width, height]) = self.clip();
+        let t = ms % duration;
+        let frame = start
+            + if self == Self::Dance {
+                [580, 670, 750, 830, 1000, 1170, 1330, 1500, 1670, 1830, 2000, 2080, 2170, 2330, 2500, 2670, 2830, 3000, 3170, 3330]
+                    .partition_point(|&end| end <= t)
+            } else {
+                t as usize * count / duration as usize
+            };
+        let x = ((frame % 24) * 55) as f32 + left as f32;
+        let y = ((frame / 24) * 37) as f32 + top as f32;
+        rf(x, y, x + width as f32, y + height as f32)
+    }
+}
+
+#[derive(Default)]
+struct ClawdAtlas {
+    key: usize,
+    image: Option<ID2D1Bitmap>,
+}
+
+impl ClawdAtlas {
+    unsafe fn draw(&mut self, rt: &ID2D1RenderTarget, clip: Clawd, ms: u32, center: Ponto, w: f32, h: f32) -> bool {
+        let key = ui::chave_alvo(rt);
+        if self.key != key {
+            self.image = app2d::load_bitmap_bytes(rt, include_bytes!("../../../icones/menubar/clawd-motion.png"));
+            self.key = key;
+        }
+        let Some(bitmap) = self.image.as_ref() else { return false };
+        let src = clip.source(ms);
+        let (sw, sh) = (src.right - src.left, src.bottom - src.top);
+        let k = (w / sw).min(h / sh);
+        let dst = around(center.x, center.y, sw * k, sh * k);
+        rt.DrawBitmap(bitmap, Some(&dst), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&src));
+        true
+    }
+}
+
+fn activity_label(activity: Activity) -> String {
+    use Activity::*;
+    tr(match activity {
+        Starting => "Iniciando",
+        Thinking => "Pensando",
+        Reading => "Lendo…",
+        Editing => "Editando",
+        Running => "Executando comando",
+        Asking => "Esperando resposta",
+        Approval => "Aguardando aprovação",
+        Responding => "Respondendo",
+        Working => "Trabalhando",
+    })
+}
+
+fn activity_priority(v: &Viva) -> (bool, i64) {
+    (matches!(v.activity, Activity::Asking | Activity::Approval), v.activity_ms)
+}
+
+fn activity_clock(v: &Viva, time: Option<f64>) -> u32 {
+    let Some(t) = time else { return 0 };
+    if s().foto.is_some() || v.activity_ms == 0 {
+        t as u32
+    } else {
+        claude_agora_ms().saturating_sub(v.activity_ms).max(0) as u32
+    }
+}
+
+fn activity_clip(activity: Activity, ms: u32) -> Clawd {
+    use Activity::*;
+    match activity {
+        Starting if ms < 1410 => Clawd::Wave,
+        Starting => Clawd::Walk,
+        Reading => Clawd::Inspect,
+        Editing => Clawd::Laptop,
+        Running => Clawd::Crab,
+        Asking | Approval => Clawd::Point,
+        Responding => Clawd::Pencil,
+        Thinking if ms % 8000 < 5160 => Clawd::Cloud,
+        Thinking => Clawd::CloudStill,
+        Working => Clawd::Walk,
+    }
+}
+
+fn activity_cloud(activity: Activity, ms: u32) -> AgentPose {
+    use Activity::*;
+    let phase = (ms % 3600) as f32 * std::f32::consts::TAU / 3600.0;
+    let beat = phase * 3.0;
+    let mut pose = AgentPose { beat, pulse: 0.5 + 0.5 * beat.sin(), lift: 0.37 * (phase * 2.0).sin(), ..Default::default() };
+    match activity {
+        Starting => {
+            pose.smile = 1.0;
+            pose.tilt = 12.0 * beat.sin();
+            pose.orbit = 1.0;
+            pose.angle = phase * 2.0;
+        }
+        Thinking => pose.thinking = 1.0,
+        Reading => {
+            pose.scan = 1.0;
+            pose.sweep = 0.5 + 0.5 * (phase * 2.0).cos();
+        }
+        Editing => pose.cue = AgentCue { act: AgentAct::Reading, progress: phase / std::f32::consts::TAU, weight: 1.0 },
+        Running => {
+            pose.tilt = -9.0;
+            pose.gaze = 0.74;
+            pose.pulse = 0.5 + 0.5 * (phase * 9.0).sin();
+        }
+        Asking | Approval => {
+            pose.tilt = (beat.cos() * 1.5).tanh() * 13.0;
+            pose.gaze = 0.9;
+        }
+        Responding => {
+            pose.gaze = (phase * 5.0).sin();
+            pose.orbit = 0.8;
+            pose.angle = beat;
+        }
+        Working => {}
+    }
+    pose
+}
+
+unsafe fn activity_mark(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, at: Ponto, activity: Activity, ms: u32, unit: f32, codex: bool) {
+    use Activity::*;
+    let t = (ms % 1200) as f32 * std::f32::consts::TAU / 1200.0;
+    let ink = if codex { 0xa4bbff } else { 0xffab86 };
+    let color = match activity {
+        Asking | Approval => 0xffd66e,
+        Running => 0x68ebbd,
+        _ => ink,
+    };
+    let p = |x: f32, y: f32| pt(at.x + unit * x, at.y + unit * y);
+    let style = redondo();
+    let line = |x, y, xx, yy| rt.DrawLine(p(x, y), p(xx, yy), br, unit * 1.45, style.as_ref());
+    br.SetColor(&agent_color(color, 1.0));
+    match activity {
+        Asking | Approval => {
+            let y = -0.66 * t.sin();
+            if activity == Asking {
+                for (x1, y1, x2, y2) in
+                    [(-2., -2., -1., -3.), (-1., -3., 1., -3.), (1., -3., 2., -2.), (2., -2., 2., -1.), (2., -1., 0., 0.5), (0., 0.5, 0., 1.)]
+                {
+                    line(x1, y + y1, x2, y + y2);
+                }
+            } else {
+                line(0., y - 3., 0., y + 0.9);
+            }
+            rt.FillEllipse(&ell(p(0., y + 3.25), unit * 0.91, unit * 0.91), br);
+        }
+        Reading => {
+            let x = 0.65 * t.sin();
+            rt.DrawEllipse(&ell(p(x - 0.6, -0.6), 2.2 * unit, 2.2 * unit), br, unit * 1.23, None);
+            line(x + 1., 1., x + 2.7, 2.7);
+        }
+        Starting => {
+            let d = 2.85 + t.cos() * 0.65;
+            line(-d, 0., d, 0.);
+            line(0., -d, 0., d);
+        }
+        Running => {
+            let x = 0.68 * t.sin();
+            for dx in [-2.6, 0.75] {
+                line(x + dx, -2., x + dx + 1.85, 0.);
+                line(x + dx, 2., x + dx + 1.85, 0.);
+            }
+        }
+        Editing | Responding => {
+            for i in 0..3 {
+                let y = (i - 1) as f32 * 2.46;
+                let w = if i == 2 { 0.1 + t.sin() } else { 2.35 - i as f32 * 0.9 };
+                line(-2.35, y, w, y);
+            }
+        }
+        Thinking | Working => {
+            for i in -1..=1 {
+                let wave = (t - i as f32 * 1.5).sin().max(0.0);
+                rt.FillEllipse(&ell(p(i as f32 * 2.8, 0.5 - 2.0 * wave), unit, unit), br);
+            }
+        }
+    }
+}
+
+unsafe fn session_mascot(
+    dc: &ID2D1DeviceContext,
+    br: &ID2D1SolidColorBrush,
+    v: &Viva,
+    cx: f32,
+    base: f32,
+    p: f32,
+    time: Option<f64>,
+    gesture: Gesto,
+) {
+    if v.activity == Activity::Working && time.is_some() {
+        let offset = if gesture == Gesto::Trabalha { agente_hash(&v.id) } else { 0.0 };
+        agente_mascote(dc, br, v.codex, cx, base, p, gesture, time, offset);
+        return;
+    }
+    let ms = activity_clock(v, time);
+    let center = pt(cx, base - 5.0 * p);
+    if v.codex {
+        let pose = if time.is_some() { activity_cloud(v.activity, ms) } else { AgentPose::default() };
+        codex_cloud(dc, br, pt(cx, center.y - pose.lift * p), 10.75 * p, &pose);
+    } else {
+        let clip = if time.is_none() { Clawd::Still } else { activity_clip(v.activity, ms) };
+        if !s().clawd.draw(dc, clip, ms, center, 16.0 * p, 11.0 * p) {
+            agente_mascote(dc, br, false, cx, base, p, gesture, time, 0.0);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Excursion {
+    Swing,
+    Lap,
+    Zip,
+    Bounce,
+    Parade(Clawd),
+}
+
+impl Excursion {
+    fn at(elapsed: f64, preview: bool) -> Option<(Self, f32, u32)> {
+        use Excursion::*;
+        let spacing = if preview { 6.0 } else { 16.0 };
+        let time = elapsed - if preview { 0.0 } else { 2.6 };
+        if time < 0.0 {
+            return None;
+        }
+        let scene = match (time / spacing) as usize % 16 {
+            0 | 6 | 12 => Swing,
+            1 | 8 | 14 => Lap,
+            2 => Zip,
+            3 => Bounce,
+            4 => Parade(Clawd::Skate),
+            5 => Parade(Clawd::Race),
+            7 => Parade(Clawd::Soccer),
+            9 => Parade(Clawd::Basketball),
+            10 => Parade(Clawd::Sail),
+            11 => Parade(Clawd::Trumpet),
+            13 => Parade(Clawd::Voyage),
+            _ => Parade(Clawd::Peek),
+        };
+        let ms = (time % spacing * 1000.0) as u32;
+        let duration = match scene {
+            Parade(clip) => clip.clip().2.max(3520) + 600,
+            _ => 5400,
+        };
+        (ms < duration).then_some((scene, ms as f32 / duration as f32, ms))
+    }
+}
+
+#[derive(Default)]
+struct AgentStage {
+    surface: ui::Surface,
+    atlas: ClawdAtlas,
+    visible: bool,
+    travel: f32,
+}
+
+impl AgentStage {
+    fn hide(&mut self) {
+        if self.visible {
+            unsafe {
+                let _ = ShowWindow(self.surface.hwnd, SW_HIDE);
+            }
+            self.visible = false;
+        }
+        self.travel = 0.0;
+    }
+
+    unsafe fn paint(&mut self, target: &ID2D1DeviceContext, owner: HWND, bounds: RectF, scale: f32, agents: &[Viva], photo: bool) -> bool {
+        if agents.is_empty() {
+            return false;
+        }
+        let preview = photo && shell::setting("agent_outside", "0") == "1";
+        let seconds = if photo {
+            if !preview {
+                return false;
+            }
+            claude_tempo().unwrap_or_default() * 0.001
+        } else {
+            if anim::reduce_motion() || crate::leve::economia() || crate::leve::tela_apagada() {
+                return false;
+            }
+            let Some(start) = agents.iter().map(|v| v.desde_ms).filter(|&t| t > 0).min() else { return false };
+            (claude_agora_ms() - start) as f64 * 0.001
+        };
+        let Some((scene, u, ms)) = Excursion::at(seconds, preview) else { return false };
+        let width = bounds.right - bounds.left;
+        let height = bounds.bottom - bounds.top;
+        let margin = 40.0;
+        let origin = pt(bounds.left - margin, bounds.top);
+        let mut pos = POINT::default();
+        let rt: ID2D1RenderTarget = if photo {
+            target.clone().into()
+        } else {
+            if self.surface.hwnd.0.is_null() {
+                return false;
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(owner, &mut rect).is_err() || !IsWindowVisible(owner).as_bool() {
+                return false;
+            }
+            pos.x = rect.left + (origin.x * scale).round() as i32;
+            pos.y = rect.top + (origin.y * scale).round() as i32;
+            let Some(rt) =
+                ui::begin(&mut self.surface, ((width + 2.0 * margin) * scale).ceil() as i32, ((height + 56.0) * scale).ceil() as i32, scale)
+            else {
+                return false;
+            };
+            rt
+        };
+        let mut base = mat::ident();
+        rt.GetTransform(&mut base);
+        let local = if photo { mat::trans(bounds.left, bounds.top) } else { mat::trans(margin, 0.0) };
+        rt.SetTransform(&mat::mul(&local, &base));
+        let ok = if let Ok(br) = rt.CreateSolidColorBrush(&WHITE, None) {
+            self.travel = agent_ease(u.min(1.0 - u) / 0.08);
+            let duo = agents.iter().any(|v| v.codex != agents[0].codex);
+            for (index, codex) in [false, true].into_iter().enumerate() {
+                let Some(v) = agents.iter().filter(|v| v.codex == codex).max_by_key(|v| activity_priority(v)) else { continue };
+                let side = if !duo {
+                    0.0
+                } else if index == 0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                self.actor(&rt, &br, width, height, scene, u, ms, side, v);
+            }
+            true
+        } else {
+            false
+        };
+        rt.SetTransform(&base);
+        if !photo {
+            ui::end(&mut self.surface, true, pos);
+            if ok && !self.visible {
+                let _ = ShowWindow(self.surface.hwnd, SW_SHOWNOACTIVATE);
+                self.visible = true;
+            }
+        }
+        ok
+    }
+
+    unsafe fn actor(
+        &mut self,
+        rt: &ID2D1RenderTarget,
+        br: &ID2D1SolidColorBrush,
+        w: f32,
+        h: f32,
+        scene: Excursion,
+        u: f32,
+        ms: u32,
+        side: f32,
+        v: &Viva,
+    ) {
+        use std::f32::consts::{PI, TAU};
+        use Excursion::*;
+        let k = if scene == Lap {
+            let local = u - side * 0.058;
+            agent_ease((local.min(1.0 - local) - 0.06) / 0.07)
+        } else {
+            self.travel
+        };
+        if k < 0.01 {
+            return;
+        }
+        let rgb = if v.codex { 0x91b1ff } else { 0xffaa77 };
+        let phase = TAU * u;
+        let style = redondo();
+        let stroke = |p, q, width, color, opacity| {
+            br.SetColor(&agent_color(color, opacity));
+            rt.DrawLine(p, q, br, width, style.as_ref());
+        };
+        let spot = |p, r, color, opacity| {
+            br.SetColor(&agent_color(color, opacity));
+            rt.FillEllipse(&ell(p, r, r), br);
+        };
+        let mut clip = Clawd::Walk;
+        let mut angle = 0.0;
+        let mut size = 22.0;
+        let center = match scene {
+            Swing => {
+                let anchor = pt(w * (0.5 + 0.19 * side), h - 0.7);
+                let theta = 0.92 * (phase * 2.0 + side * 0.21).sin();
+                let length = k * 31.0;
+                let pos = pt(anchor.x + length * theta.sin(), anchor.y + length * theta.cos());
+                let grip = pt(pos.x - k * 6.5 * (theta * 0.62).sin(), pos.y - k * 6.5 * (theta * 0.62).cos());
+                stroke(anchor, grip, 2.3 * k, 0x0f1425, 0.75);
+                stroke(anchor, grip, 1.05 * k, 0xffdfaf, 1.0);
+                spot(anchor, 2.4 * k, 0x151522, 1.0);
+                spot(anchor, 1.38 * k, rgb, 1.0);
+                angle = -theta.to_degrees() * 0.62;
+                pos
+            }
+            Lap => {
+                let t = ((u - 0.06 - side * 0.058) / 0.88).clamp(0.0, 1.0);
+                let distance = (w - 2.0 + 30.0 * PI) * t;
+                let radius = 15.0;
+                let (x, y, dir) = if distance < radius * PI {
+                    let a = distance / radius;
+                    (1.0 - radius * a.sin(), h - 2.0 - radius * a.cos(), -a.cos())
+                } else if distance < radius * PI + w - 2.0 {
+                    (1.0 + distance - radius * PI, h + 13.0, 1.0)
+                } else {
+                    let a = ((distance - radius * PI - w + 2.0) / radius).min(PI);
+                    (w - 1.0 + radius * a.sin(), h - 2.0 + radius * a.cos(), a.cos())
+                };
+                let y = y + (phase * 11.0).sin().abs() * 2.5;
+                for i in 0..3 {
+                    let dx = dir * (10.0 + 2.1 * i as f32);
+                    let dy = i as f32 * 2.7 - 2.7;
+                    stroke(pt(x - dx, y + dy), pt(x - dx - dir * 4.0 * k, y + dy), 1.15 * k, rgb, k * 0.76);
+                }
+                angle = 10.0 * dir;
+                clip = Clawd::Crab;
+                pt(x, y)
+            }
+            Zip => {
+                let left = pt(10.0, h - 0.6);
+                let right = pt(w - 10.0, h - 0.6);
+                let track = |f: f32| pt(left.x + (w - 20.0) * f, h - 0.6 + 62.0 * f * (1.0 - f) * k);
+                if side <= 0.0 {
+                    for i in 0..22 {
+                        stroke(track(i as f32 / 22.0), track((i + 1) as f32 / 22.0), 1.18, 0xffcf86, k);
+                    }
+                    for p in [left, right] {
+                        spot(p, 1.9 * k, 0xffdb91, 1.0);
+                    }
+                }
+                let f = 0.5 + side * 0.15 - (if side == 0.0 { 0.46 } else { 0.31 }) * phase.cos();
+                let hook = track(f);
+                spot(hook, 2.8 * k, 0x192435, 1.0);
+                spot(hook, 1.5 * k, rgb, 1.0);
+                stroke(hook, pt(hook.x, hook.y + 10.0 * k), 1.24 * k, rgb, 1.0);
+                angle = phase.sin() * 14.0;
+                pt(hook.x, hook.y + 14.0 * k)
+            }
+            Bounce => {
+                let q = (u * 4.0 + 0.2 * side).rem_euclid(1.0);
+                let arc = 4.0 * q * (1.0 - q);
+                let x = w * (0.5 + side * 0.19) - 19.0 * (phase * 2.0).cos();
+                let y = h + 31.0 - 19.0 * arc;
+                for i in [-1.0, 1.0] {
+                    spot(pt(x + i * (7.0 + arc * 5.0), h + 35.0), 1.65 * k, rgb, (1.0 - arc) * k);
+                }
+                angle = 360.0 * agent_ease((q - 0.12) / 0.76);
+                pt(x, y)
+            }
+            Parade(action) => {
+                clip = action;
+                size = 32.0;
+                let drift = match action {
+                    Clawd::Race | Clawd::Skate | Clawd::Voyage | Clawd::Sail => -0.23 * w * phase.cos(),
+                    _ => 4.0 * phase.sin(),
+                };
+                pt(w * (0.5 + side * 0.18) + drift, h + 20.0 + 1.6 * (phase * 3.0).sin())
+            }
+        };
+        let mut base = mat::ident();
+        rt.GetTransform(&mut base);
+        rt.SetTransform(&mat::mul(&mat::rot(angle, center.x, center.y), &base));
+        let pose = AgentPose {
+            gaze: 0.54 * phase.sin(),
+            stride: (phase * 12.0).sin(),
+            wave: 0.9,
+            shades: if scene == Swing { 1.0 } else { 0.0 },
+            sweep: (u * 3.0).fract(),
+            smile: if matches!(scene, Swing | Bounce) { 1.0 } else { 0.0 },
+            ..Default::default()
+        };
+        if v.codex {
+            codex_cloud(rt, br, center, 16.5 * k, &pose);
+        } else if scene == Swing || !self.atlas.draw(rt, clip, ms.saturating_sub(250), center, size * k, (size * 0.74) * k) {
+            let sprite = AgentSprite { dc: rt, brush: br, cx: center.x, top: center.y - 6.65 * k, x_unit: 1.35 * k, y_unit: 1.35 * k };
+            sprite.crab(&pose);
+            for sign in [-1.0, 1.0] {
+                for (x, y, color) in
+                    [(6.0, 1.0, 0xd87656), (5.0, 0.0, 0xd87656), (4.0, -1.0, 0xf08f6c), (2.0, -1.8, 0xf08f6c), (0.0, -2.0, 0xffaf83)]
+                {
+                    sprite.block(if sign < 0.0 { -x - 2.0 } else { x }, y, 2.0, 1.85, color);
+                }
+            }
+        }
+        rt.SetTransform(&base);
+    }
+}
+
+#[cfg(test)]
+mod agent_stage_tests {
+    use super::*;
+
+    #[test]
+    fn every_clawd_frame_stays_in_the_atlas_and_loops() {
+        use Clawd::*;
+        let mut total = 0;
+        for clip in [
+            Still, Wave, Crab, Walk, Jump, Happy, Point, Dance, Peek, Laptop, Pencil, Cloud, CloudStill, Inspect, Race, Soccer, Basketball,
+            Skate, Trumpet, Sail, Voyage,
+        ] {
+            let (start, count, duration, _) = clip.clip();
+            assert_eq!(start, total);
+            let mut seen = std::collections::HashSet::new();
+            for ms in 0..duration {
+                let src = clip.source(ms);
+                assert!(src.left >= 0.0 && src.right <= 1320.0 && src.top >= 0.0 && src.bottom <= 1332.0);
+                seen.insert((src.left as u32, src.top as u32));
+            }
+            assert_eq!(seen.len(), count);
+            assert_eq!(clip.source(0).left, clip.source(duration).left);
+            total += count;
+        }
+        assert_eq!(total, 858);
+    }
+
+    #[test]
+    fn excursions_always_leave_a_quiet_interval() {
+        assert!(Excursion::at(2.0, false).is_none());
+        for n in 0..16 {
+            let start = n as f64 * 16.0 + 2.6;
+            assert!(Excursion::at(start + 0.12, false).is_some());
+            assert!(Excursion::at(start + 7.5, false).is_none());
+            assert!(Excursion::at(start + 15.99, false).is_none());
+        }
+        assert_eq!(Excursion::at(4.0, false).unwrap().0, Excursion::Swing);
+        assert_eq!(Excursion::at(21.0, false).unwrap().0, Excursion::Lap);
+    }
+
+    #[test]
+    fn waiting_sessions_win_over_later_background_work() {
+        let waiting = Viva { activity: Activity::Asking, activity_ms: 200, ..Default::default() };
+        let running = Viva { activity: Activity::Running, activity_ms: 500, ..Default::default() };
+        assert!(activity_priority(&waiting) > activity_priority(&running));
+        assert_eq!(activity_clip(Activity::Asking, 5100), Clawd::Point);
+        assert_eq!(activity_clip(Activity::Editing, 350), Clawd::Laptop);
+        assert_eq!(activity_clip(Activity::Reading, 350), Clawd::Inspect);
+    }
+}

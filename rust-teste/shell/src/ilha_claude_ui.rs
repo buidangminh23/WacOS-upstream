@@ -151,13 +151,18 @@ unsafe fn draw_claude(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: Rec
     let (l, r) = (b.left + 14.0, b.right - 14.0);
     // a linha de cima: a estrela, "Claude Code" e o estado
     // aberta, o mascote do Claude Code (a estrela girando fica só na ilha fechada)
-    agente_mascote(dc, br, false, l + 11.0, y0 + 16.0, 1.4, if cl.ativo { Gesto::Trabalha } else { Gesto::Espia }, claude_tempo(), 0.0);
+    let primary = cl.vivas.iter().filter(|v| !v.codex).max_by_key(|v| activity_priority(v));
+    if let Some(v) = primary {
+        session_mascot(dc, br, v, l + 11.0, y0 + 16.0, 1.4, claude_tempo(), Gesto::Trabalha);
+    } else {
+        agente_mascote(dc, br, false, l + 11.0, y0 + 16.0, 1.4, Gesto::Espia, claude_tempo(), 0.0);
+    }
     text(dc, br, "Claude Code", &f.title, rf(l + 28.0, y0 + 1.0, r - 110.0, y0 + 18.0), WHITE);
     let (estado, cor) = if !cl.pronto {
         (tr("Lendo…"), GRAY)
-    } else if cl.ativo {
+    } else if let Some(v) = primary {
         let d = if cl.desde_ms > 0 { format!(" · {}", claude_dur(claude_agora_ms() - cl.desde_ms)) } else { String::new() };
-        (format!("{}{d}", tr("Trabalhando")), CLAUDE_COR)
+        (format!("{}{d}", activity_label(v.activity)), CLAUDE_COR)
     } else {
         (tr("Em espera"), GRAY)
     };

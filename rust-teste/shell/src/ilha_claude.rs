@@ -83,6 +83,217 @@ pub struct Viva {
     pub nome: String,
     pub projeto: String,
     pub desde_ms: i64,
+    pub activity: Activity,
+    pub activity_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Activity {
+    Starting,
+    Thinking,
+    Reading,
+    Editing,
+    Running,
+    Asking,
+    Approval,
+    Responding,
+    #[default]
+    Working,
+}
+
+impl Activity {
+    fn tool(name: &str) -> Self {
+        match name.rsplit("__").next().unwrap_or(name) {
+            "AskUserQuestion" | "request_user_input" | "request_user_input_async" => Self::Asking,
+            "ExitPlanMode" | "request_permissions" => Self::Approval,
+            "Read" | "Grep" | "Glob" | "WebSearch" | "WebFetch" | "read_file" | "view_image" | "web_search" | "list_directory" => Self::Reading,
+            "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" | "edit_file" | "write_file" => Self::Editing,
+            "Bash" | "PowerShell" | "exec" | "exec_command" | "write_stdin" | "shell" | "shell_command" | "wait" => Self::Running,
+            _ => Self::Working,
+        }
+    }
+
+    fn waiting(self) -> bool {
+        matches!(self, Self::Asking | Self::Approval)
+    }
+}
+
+#[derive(Default)]
+struct ActivityTrace {
+    activity: Activity,
+    changed: i64,
+    last: i64,
+    async_question: bool,
+    tool_done: i64,
+}
+
+impl ActivityTrace {
+    fn mark(&mut self, activity: Activity, at: i64) {
+        if self.async_question || at < self.last {
+            return;
+        }
+        if self.activity != activity || self.changed == 0 || (self.tool_done > 0 && at >= self.tool_done + 1600) {
+            self.activity = activity;
+            self.changed = at;
+        }
+        self.last = at;
+        self.tool_done = 0;
+    }
+
+    fn returned(&mut self, at: i64) {
+        if !self.async_question && at >= self.last {
+            if self.activity.waiting() {
+                self.mark(Activity::Thinking, at);
+            } else {
+                self.last = at;
+                self.tool_done = at;
+            }
+        }
+    }
+
+    fn visible(&self, start: i64, now: i64) -> (Activity, i64) {
+        if self.activity.waiting() && self.last >= start {
+            return (self.activity, self.changed.max(start));
+        }
+        if now - start < 2500 {
+            return (Activity::Starting, start);
+        }
+        if self.last < start || self.activity == Activity::Starting {
+            return (Activity::Thinking, start + 2500);
+        }
+        if self.tool_done > 0 && now >= self.tool_done + 1600 {
+            return (Activity::Thinking, self.tool_done + 1600);
+        }
+        (self.activity, self.changed.max(start + 2500))
+    }
+
+    fn claude(&mut self, record: &serde_json::Value, at: i64) {
+        if record["isSidechain"] == true {
+            return;
+        }
+        match record["type"].as_str() {
+            Some("call-started") => self.mark(Activity::tool(record["name"].as_str().unwrap_or("")), at),
+            Some("assistant") => {
+                let Some(blocks) = record["message"]["content"].as_array() else { return };
+                for b in blocks {
+                    match b["type"].as_str() {
+                        Some("thinking" | "redacted_thinking") => self.mark(Activity::Thinking, at),
+                        Some("text") => self.mark(Activity::Responding, at),
+                        Some("tool_use") => self.mark(Activity::tool(b["name"].as_str().unwrap_or("")), at),
+                        _ => {}
+                    }
+                }
+            }
+            Some("user") if record["message"]["content"][0]["type"] == "tool_result" => self.returned(at),
+            Some("user") => self.mark(Activity::Thinking, at),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct CodexSession {
+    offset: u64,
+    project: String,
+    started: i64,
+    completed: bool,
+    ended: bool,
+    child: bool,
+    trace: ActivityTrace,
+}
+
+impl CodexSession {
+    fn ingest(&mut self, record: &serde_json::Value, at: i64) {
+        let p = &record["payload"];
+        let kind = p["type"].as_str().unwrap_or("");
+        let activity = match (record["type"].as_str(), kind) {
+            (Some("event_msg"), "task_started" | "turn_started") => {
+                self.started = at;
+                self.completed = false;
+                self.ended = false;
+                self.trace = ActivityTrace::default();
+                Activity::Starting
+            }
+            (Some("event_msg"), "task_complete" | "turn_complete" | "turn_aborted" | "task_cancelled") => {
+                self.completed = matches!(kind, "task_complete" | "turn_complete");
+                self.ended = true;
+                self.started = 0;
+                self.trace = ActivityTrace::default();
+                return;
+            }
+            _ if self.ended => return,
+            (Some("event_msg"), "request_user_input") => Activity::Asking,
+            (Some("event_msg"), "exec_approval_request" | "apply_patch_approval_request" | "request_permissions") => Activity::Approval,
+            (Some("event_msg"), "agent_reasoning") | (Some("response_item"), "reasoning") => Activity::Thinking,
+            (Some("event_msg"), "agent_message") | (Some("response_item"), "agent_message") => Activity::Responding,
+            (Some("response_item"), "message") if p["role"] == "assistant" => Activity::Responding,
+            (Some("response_item"), "message") if p["role"] == "user" => {
+                self.trace.async_question = false;
+                Activity::Thinking
+            }
+            (Some("response_item"), "function_call" | "custom_tool_call") => Activity::tool(p["name"].as_str().unwrap_or("")),
+            (Some("response_item"), "web_search_call") => Activity::Reading,
+            (Some("response_item"), "function_call_output" | "custom_tool_call_output") => {
+                self.trace.returned(at);
+                return;
+            }
+            _ => return,
+        };
+        if self.started == 0 {
+            self.started = at;
+            self.completed = false;
+        }
+        self.trace.mark(activity, at);
+        if activity == Activity::Asking && p["name"] == "request_user_input_async" {
+            self.trace.async_question = true;
+        }
+    }
+
+    fn read(&mut self, path: &Path, size: u64) {
+        use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+        if size < self.offset {
+            *self = Self::default();
+        }
+        if self.child || size == self.offset {
+            return;
+        }
+        let Ok(file) = std::fs::File::open(path) else { return };
+        let mut reader = BufReader::new(file);
+        if self.offset == 0 {
+            let mut first = String::new();
+            if reader.by_ref().take(512 << 10).read_line(&mut first).is_err() || !first.ends_with('\n') {
+                return;
+            }
+            if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&first) {
+                self.child = meta["payload"]["source"].get("subagent").is_some();
+                if self.child {
+                    return;
+                }
+                self.project = ultimo_nome(meta["payload"]["cwd"].as_str().unwrap_or(""));
+            }
+        }
+        let from = self.offset.max(size.saturating_sub(1024 << 10));
+        if reader.seek(SeekFrom::Start(from)).is_err() {
+            return;
+        }
+        let mut buf = Vec::new();
+        if reader.take(size - from).read_to_end(&mut buf).is_err() {
+            return;
+        }
+        let Some(end) = buf.iter().rposition(|&b| b == b'\n') else { return };
+        for line in buf[..end].split(|&b| b == b'\n').skip(usize::from(from > self.offset)) {
+            let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+            if let Some(at) = record["timestamp"].as_str().and_then(data_ms) {
+                self.ingest(&record, at);
+            }
+        }
+        self.offset = from + end as u64 + 1;
+    }
+
+    fn active(&self, now: i64) -> bool {
+        let timeout = if self.trace.activity.waiting() { 6 * 3_600_000 } else { 30 * 60_000 };
+        self.started > 0 && now - self.trace.last < timeout
+    }
 }
 
 /// o limite do plano: quanto já foi usado (%) e quando zera (ms, Unix)
@@ -154,7 +365,8 @@ struct Leitor {
     antes: Vec<Viva>,
     fim: Option<Viva>,
     fim_seq: u64,
-    codex: HashMap<PathBuf, (u64, i64, String, i64)>,
+    codex: HashMap<PathBuf, CodexSession>,
+    activities: HashMap<String, ActivityTrace>,
 }
 
 static LIGADO: AtomicBool = AtomicBool::new(false);
@@ -316,6 +528,7 @@ struct SessaoViva {
     nome: String,
     pasta: String,
     desde: i64,
+    waiting: Option<Activity>,
 }
 
 impl Leitor {
@@ -329,9 +542,12 @@ impl Leitor {
                 continue;
             }
             let Ok(t) = std::fs::read_to_string(&p) else { continue };
-            if valor_str(&t, "status") != Some("busy") {
-                continue;
-            }
+            let waiting = match valor_str(&t, "status") {
+                Some("busy") => None,
+                Some("waiting_for_input") => Some(Activity::Asking),
+                Some("waiting_for_permission") => Some(Activity::Approval),
+                _ => continue,
+            };
             let pasta = desescapa(valor_str(&t, "cwd").unwrap_or(""));
             if pasta.to_ascii_lowercase().contains("wacos-siri") {
                 continue; // o Claude aberto pela própria Siri/Ilha
@@ -341,7 +557,7 @@ impl Leitor {
                 continue; // fechou sem marcar "idle"
             }
             let st = valor_num(&t, "statusUpdatedAt") as i64;
-            v.push(SessaoViva { id: valor_str(&t, "sessionId").unwrap_or("").to_string(), nome: desescapa(valor_str(&t, "name").unwrap_or("")), pasta, desde: st });
+            v.push(SessaoViva { id: valor_str(&t, "sessionId").unwrap_or("").to_string(), nome: desescapa(valor_str(&t, "name").unwrap_or("")), pasta, desde: st, waiting });
         }
         v.sort_by_key(|s| -s.desde);
         v
@@ -422,7 +638,17 @@ impl Leitor {
             self.ultima = (sess.to_string(), Some(mt));
         }
         let texto = String::from_utf8_lossy(&buf[..fim]);
+        let main = !p.components().any(|c| c.as_os_str() == "subagents");
         for l in texto.lines() {
+            if main && l.len() <= 512 << 10 && l.contains("\"timestamp\"") {
+                if let Some(trace) = self.activities.get_mut(sess) {
+                    if let Ok(record) = serde_json::from_str::<serde_json::Value>(l) {
+                        if let Some(at) = record["timestamp"].as_str().and_then(data_ms) {
+                            trace.claude(&record, at);
+                        }
+                    }
+                }
+            }
             self.linha(l, sess);
         }
     }
@@ -492,30 +718,16 @@ impl Leitor {
                     continue;
                 }
                 let Ok(md) = std::fs::metadata(&p) else { continue };
-                let tam = md.len();
-                vistos.push(p.clone());
-                let ent = self.codex.entry(p.clone()).or_insert_with(|| {
-                    let pasta = std::fs::File::open(&p)
-                        .ok()
-                        .and_then(|f| {
-                            use std::io::{BufRead, BufReader};
-                            let mut l = String::new();
-                            BufReader::new(f).read_line(&mut l).ok()?;
-                            valor_str(&l, "cwd").map(|c| ultimo_nome(&desescapa(c)))
-                        })
-                        .unwrap_or_default();
-                    (tam, 0, pasta, 0)
-                });
-                if tam != ent.0 {
-                    if ent.1 == 0 || agora - ent.1 > 30_000 {
-                        ent.3 = agora;
-                    }
-                    ent.0 = tam;
-                    ent.1 = agora;
+                if md.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|elapsed| elapsed.as_secs() > 6 * 3600) {
+                    continue;
                 }
-                if ent.1 > 0 && agora - ent.1 < 9_000 {
+                vistos.push(p.clone());
+                let ent = self.codex.entry(p.clone()).or_default();
+                ent.read(&p, md.len());
+                if ent.active(agora) {
                     let id = p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
-                    v.push(Viva { id, codex: true, nome: ent.2.clone(), projeto: ent.2.clone(), desde_ms: ent.3 });
+                    let (activity, activity_ms) = ent.trace.visible(ent.started, agora);
+                    v.push(Viva { id, codex: true, nome: ent.project.clone(), projeto: ent.project.clone(), desde_ms: ent.started, activity, activity_ms });
                 }
             }
         }
@@ -531,7 +743,15 @@ impl Leitor {
         }
         let vivas = self.sessoes_ativas();
         let codex = self.codex_ativas();
-        self.varre(tudo);
+        self.activities.retain(|id, _| vivas.iter().any(|v| v.id == *id));
+        let mut new_session = false;
+        for v in &vivas {
+            if !self.activities.contains_key(&v.id) {
+                self.activities.insert(v.id.clone(), ActivityTrace::default());
+                new_session = true;
+            }
+        }
+        self.varre(tudo || new_session);
         let agora = agora_ms();
         // esquece o que passou de 7 dias (a sessão de hoje fica inteira)
         self.eventos.retain(|_, e| agora - e.ts < 7 * 86_400_000);
@@ -540,11 +760,15 @@ impl Leitor {
             .iter()
             .map(|v| {
                 let (n, p) = self.nomes.get(&v.id).cloned().unwrap_or_default();
-                Viva { id: v.id.clone(), codex: false, nome: if v.nome.is_empty() { n } else { v.nome.clone() }, projeto: if v.pasta.is_empty() { p } else { ultimo_nome(&v.pasta) }, desde_ms: v.desde }
+                let (activity, activity_ms) = v.waiting.map(|a| (a, v.desde)).unwrap_or_else(|| self.activities[&v.id].visible(v.desde, agora));
+                Viva { id: v.id.clone(), codex: false, nome: if v.nome.is_empty() { n } else { v.nome.clone() }, projeto: if v.pasta.is_empty() { p } else { ultimo_nome(&v.pasta) }, desde_ms: v.desde, activity, activity_ms }
             })
             .collect();
         lista.extend(codex.iter().cloned());
         for a in std::mem::take(&mut self.antes) {
+            if a.codex && !self.codex.iter().any(|(path, session)| session.completed && path.file_stem().and_then(|s| s.to_str()) == Some(a.id.as_str())) {
+                continue;
+            }
             if !lista.iter().any(|x| x.id == a.id) && agora - a.desde_ms > 4_000 {
                 self.fim = Some(a);
                 self.fim_seq += 1;
@@ -627,12 +851,12 @@ pub fn exemplo() -> Estado {
         pronto: true,
         limite_5h: Some(Limite { pct: 31, zera_ms: agora_ms() + 2 * 3_600_000 + 13 * 60_000 }),
         vivas: vec![
-            Viva { id: "a".into(), codex: false, nome: "Refactor the parser".into(), projeto: "my-app".into(), desde_ms: agora_ms() - 134_000 },
-            Viva { id: "b".into(), codex: true, nome: "api-server".into(), projeto: "api-server".into(), desde_ms: agora_ms() - 47_000 },
+            Viva { id: "a".into(), codex: false, nome: "Refactor the parser".into(), projeto: "my-app".into(), desde_ms: agora_ms() - 134_000, ..Default::default() },
+            Viva { id: "b".into(), codex: true, nome: "api-server".into(), projeto: "api-server".into(), desde_ms: agora_ms() - 47_000, ..Default::default() },
         ],
         claude_ativos: 1,
         codex_ativos: 1,
-        fim: Some(Viva { id: "c".into(), codex: false, nome: "Fix login bug".into(), projeto: "web".into(), desde_ms: agora_ms() - 312_000 }),
+        fim: Some(Viva { id: "c".into(), codex: false, nome: "Fix login bug".into(), projeto: "web".into(), desde_ms: agora_ms() - 312_000, ..Default::default() }),
         fim_seq: 0,
     }
 }
@@ -695,6 +919,64 @@ pub fn dolar(v: f64) -> String {
 #[cfg(test)]
 mod testes {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn codex_activity_tracks_turns_and_ignores_unrelated_content() {
+        let mut session = CodexSession::default();
+        let event = |kind: &str| json!({"type":"event_msg","payload":{"type":kind}});
+        session.ingest(&event("task_started"), 1000);
+        assert_eq!(session.trace.visible(1000, 1300), (Activity::Starting, 1000));
+        session.ingest(&json!({"type":"response_item","payload":{"type":"reasoning"}}), 4000);
+        session.ingest(&event("token_count"), 5000);
+        assert!(session.active(60_000));
+        assert_eq!(session.trace.visible(1000, 60_000), (Activity::Thinking, 4000));
+        session.ingest(&json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch"}}), 61_000);
+        session.ingest(&json!({"type":"response_item","payload":{"type":"custom_tool_call_output","output":{"type":"task_complete"}}}), 62_000);
+        assert_eq!(session.trace.visible(1000, 62_200), (Activity::Editing, 61_000));
+        assert_eq!(session.trace.visible(1000, 64_000), (Activity::Thinking, 63_600));
+        session.ingest(&event("turn_aborted"), 65_000);
+        session.ingest(&json!({"type":"response_item","payload":{"type":"message","role":"user"}}), 66_000);
+        assert!(!session.active(67_000) && !session.completed);
+        session.ingest(&event("task_started"), 70_000);
+        session.ingest(&event("agent_message"), 73_000);
+        assert_eq!(session.trace.visible(70_000, 74_000), (Activity::Responding, 73_000));
+        session.ingest(&event("task_complete"), 75_000);
+        assert!(!session.active(76_000) && session.completed);
+    }
+
+    #[test]
+    fn async_question_outlives_tool_acknowledgement() {
+        let mut session = CodexSession::default();
+        session.ingest(&json!({"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async"}}), 1000);
+        session.ingest(&json!({"type":"response_item","payload":{"type":"function_call_output"}}), 1200);
+        session.ingest(&json!({"type":"response_item","payload":{"type":"reasoning"}}), 1500);
+        assert!(session.active(3_600_000));
+        assert_eq!(session.trace.visible(1000, 3_600_000), (Activity::Asking, 1000));
+        session.ingest(&json!({"type":"response_item","payload":{"type":"message","role":"user"}}), 3_601_000);
+        assert_eq!(session.trace.visible(1000, 3_601_000), (Activity::Thinking, 3_601_000));
+        assert!(!session.active(7_201_000));
+    }
+
+    #[test]
+    fn claude_activity_uses_blocks_and_ignores_sidechains() {
+        let mut trace = ActivityTrace::default();
+        trace.claude(&json!({"type":"assistant","message":{"content":[{"type":"thinking"},{"type":"tool_use","name":"Read"}]}}), 5000);
+        trace.claude(&json!({"type":"call-started","name":"Bash","isSidechain":true}), 5100);
+        assert_eq!(trace.visible(1000, 5200), (Activity::Reading, 5000));
+        trace.claude(&json!({"type":"call-started","name":"Bash"}), 5300);
+        assert_eq!(trace.activity, Activity::Running);
+        trace.claude(&json!({"type":"call-started","name":"ExitPlanMode"}), 5400);
+        assert_eq!(trace.activity, Activity::Approval);
+        trace.claude(&json!({"type":"user","message":{"content":[{"type":"tool_result"}]}}), 5500);
+        assert_eq!(trace.visible(1000, 5600), (Activity::Thinking, 5500));
+        trace.claude(&json!({"type":"assistant","message":{"content":[{"type":"text","text":"AskUserQuestion"}]}}), 5700);
+        assert_eq!(trace.activity, Activity::Responding);
+        trace.claude(&json!({"type":"call-started","name":"AskUserQuestion"}), 5800);
+        assert_eq!(trace.visible(1000, 5900), (Activity::Asking, 5800));
+        assert_eq!(trace.visible(6300, 6500), (Activity::Starting, 6300));
+    }
+
     #[test]
     fn datas() {
         assert_eq!(data_ms("1970-01-01T00:00:00.000Z"), Some(0));

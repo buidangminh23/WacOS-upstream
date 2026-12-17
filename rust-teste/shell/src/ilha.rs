@@ -553,12 +553,16 @@ struct S {
     /// o Claude na Ilha: o ajuste e o último estado lido (ilha_claude_ui.rs)
     claude_on: bool,
     cl: crate::ilha_claude::Estado,
+    clawd: ClawdAtlas,
+    stage: AgentStage,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
     SS.get().get_or_insert_with(|| S {
         wnd: HWND::default(),
         faixa: HWND::default(),
+        clawd: ClawdAtlas::default(),
+        stage: AgentStage::default(),
         temp: false,
         botao_em: POINT::default(),
         full_checado: 0,
@@ -5767,8 +5771,7 @@ fn fonte_painel(tam: f32, peso: DWRITE_FONT_WEIGHT) -> IDWriteTextFormat {
     m.entry(((tam * 10.0) as u32, peso.0)).or_insert_with(|| fmt(tam, peso, DWRITE_TEXT_ALIGNMENT_LEADING, false)).clone()
 }
 /// um degradê linear de p0 a p1
-unsafe fn degrade(dc: &ID2D1DeviceContext, p0: Ponto, p1: Ponto, stops: &[(f32, Cor)]) -> Option<ID2D1LinearGradientBrush> {
-    let rt: ID2D1RenderTarget = dc.cast().ok()?;
+unsafe fn degrade(rt: &ID2D1RenderTarget, p0: Ponto, p1: Ponto, stops: &[(f32, Cor)]) -> Option<ID2D1LinearGradientBrush> {
     let st: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(p, c)| D2D1_GRADIENT_STOP { position: p, color: c }).collect();
     let gs = rt.CreateGradientStopCollection(&st, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
     rt.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: p0, endPoint: p1 }, None, &gs).ok()
@@ -7420,8 +7423,11 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                 text(dc, br, &clock(timer_left() / 1000.0), &f.wing_r, rf(wing_r - 60.0, cy - 8.0, wing_r, cy + 8.0), if st.t_paused { GRAY } else { ORANGE });
             } else if claude_ativo() {
                 // música tocando e o Claude trabalhando: a estrela no lugar das barrinhas
-                let codex = st.cl.vivas.first().is_some_and(|v| v.codex);
-                agente_mascote(dc, br, codex, wing_r - 10.0, cy + 6.0, 1.1, Gesto::Trabalha, claude_tempo(), 0.0);
+                if let Some(v) = st.cl.vivas.iter().max_by_key(|v| activity_priority(v)) {
+                    session_mascot(dc, br, v, wing_r - 10.0, cy + 5.5, 1.1, claude_tempo(), Gesto::Trabalha);
+                } else {
+                    agente_mascote(dc, br, false, wing_r - 10.0, cy + 6.0, 1.1, Gesto::Trabalha, claude_tempo(), 0.0);
+                }
             } else {
                 draw_bars(dc, br, rf(wing_r - 18.0, cy - 6.0, wing_r, cy + 6.0));
             }
@@ -7665,7 +7671,12 @@ fn paint() {
         st.art_gen_ui = st.m.art_gen;
         st.art = if st.m.art.is_empty() { None } else { ui::bitmap(&dc.cast().unwrap(), st.m.aw, st.m.ah, &st.m.art) };
     }
-    unsafe { paint_on(&dc) };
+    unsafe {
+        let outside = st.mode == Mode::Claude && st.claude_on && !st.running && st.a.x > 0.98
+            && st.stage.paint(&dc, st.wnd, shape_rect(), k, &st.cl.vivas, st.foto.is_some());
+        if !outside { st.stage.hide(); }
+        paint_on(&dc);
+    }
     // o buffer tem o tamanho máximo da Ilha (~1000x650 px), mas só a forma aparece: com a forma parada (o equalizador e
     // o relógio repintam ~20x/s com música), o DWM recompõe só ela e uma folga para a sombra, não o buffer inteiro
     let alvo = rgn_alvo();
@@ -7909,6 +7920,7 @@ fn frame() {
         ui::frame_clock(st.wnd, WM_IL_FRAME, false);
         if st.mode == Mode::Hidden {
             unsafe {
+                st.stage.hide();
                 let _ = ShowWindow(st.wnd, SW_HIDE);
             }
             st.shown = false;
@@ -9442,6 +9454,11 @@ pub fn create(hi: HINSTANCE) -> bool {
         std::mem::forget(dt);
         // a faixa invisível do arrasto com a Ilha desligada (issue #40)
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(def_proc), hInstance: hi, lpszClassName: w!("ShellIlhaArrasto"), ..Default::default() });
+        let flags = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+        st.stage.surface.hwnd = CreateWindowExW(flags, w!("ShellIlhaArrasto"), w!(""), WS_POPUP, 0, 0, 1, 1, st.wnd, None, hi, None).unwrap_or_default();
+        if !st.stage.surface.hwnd.0.is_null() {
+            apps::ours().push(st.stage.surface.hwnd);
+        }
         st.faixa = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED, w!("ShellIlhaArrasto"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
         if !st.faixa.0.is_null() {
             let _ = SetLayeredWindowAttributes(st.faixa, COLORREF(0), 1, LWA_ALPHA);
@@ -9585,6 +9602,7 @@ pub fn reload() {
         // trocou de estilo: some e volta no outro formato
         st.style = ns;
         unsafe {
+            st.stage.hide();
             let _ = ShowWindow(st.wnd, SW_HIDE);
         }
         st.shown = false;
@@ -9727,6 +9745,7 @@ fn hide_now() {
             st.running = false;
             ui::frame_clock(st.wnd, WM_IL_FRAME, false);
         }
+        st.stage.hide();
         let _ = ShowWindow(st.wnd, SW_HIDE);
     }
     st.shown = false;
@@ -10063,6 +10082,20 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
         }
         _ => {}
     }
+    if crate::foto::exemplo() {
+        let activity = match shell::setting("agent_activity", "").as_str() {
+            "start" => Activity::Starting,
+            "think" => Activity::Thinking,
+            "read" => Activity::Reading,
+            "edit" => Activity::Editing,
+            "run" => Activity::Running,
+            "ask" => Activity::Asking,
+            "approve" => Activity::Approval,
+            "reply" => Activity::Responding,
+            _ => Activity::Working,
+        };
+        for v in &mut st.cl.vivas { v.activity = activity; }
+    }
     st.foto = Some((((tela_w - wmax()) / 2.0) * k, 0.0)); // o painel grande alarga a janela
     st.bars = [0.55, 0.8, 0.4, 0.65];
     st.mode = want();
@@ -10085,6 +10118,7 @@ include!("ilha_painel.rs");
 include!("ilha_claude_ui.rs");
 include!("ilha_paginas.rs");
 include!("ilha_agentes.rs");
+include!("ilha_agent_motion.rs");
 
 #[cfg(test)]
 mod lyrics_seek_tests {

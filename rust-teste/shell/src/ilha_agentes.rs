@@ -23,7 +23,7 @@ fn agente_largura(codex: bool, p: f32) -> f32 {
     if codex { 10.75 * p } else { 16.0 * p }
 }
 
-unsafe fn cloud_display(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, center: Ponto, unit: f32, cue: AgentCue) {
+unsafe fn cloud_display(dc: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, center: Ponto, unit: f32, cue: AgentCue) {
     use AgentAct::*;
     let k = cue.weight;
     if k <= 0.0 { return; }
@@ -110,7 +110,7 @@ unsafe fn cloud_display(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, cent
     }
 }
 
-unsafe fn pixel_heart(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, c: Ponto, unit: f32, alpha: f32) {
+unsafe fn pixel_heart(dc: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, c: Ponto, unit: f32, alpha: f32) {
     br.SetColor(&agent_color(0xff3869, alpha));
     for (x, y, w, h) in [(-3.0, -3.0, 2.5, 2.0), (0.5, -3.0, 2.5, 2.0), (-4.0, -2.0, 8.0, 2.4),
         (-3.0, 0.0, 6.0, 1.3), (-2.0, 1.0, 4.0, 1.3), (-1.0, 2.0, 2.0, 1.3)] {
@@ -120,7 +120,7 @@ unsafe fn pixel_heart(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, c: Pon
     dc.FillRectangle(&rf(c.x - 2.6 * unit, c.y - 2.0 * unit, c.x - 1.1 * unit, c.y - 0.7 * unit), br);
 }
 
-unsafe fn codex_cloud(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, center: Ponto, size: f32, pose: &AgentPose) {
+unsafe fn codex_cloud(dc: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, center: Ponto, size: f32, pose: &AgentPose) {
     let mut old = mat::ident();
     if pose.tilt != 0.0 {
         dc.GetTransform(&mut old);
@@ -470,7 +470,7 @@ fn agent_pose(codex: bool, gesture: Gesto, seconds: Option<f64>) -> AgentPose {
 }
 
 struct AgentSprite<'a> {
-    dc: &'a ID2D1DeviceContext,
+    dc: &'a ID2D1RenderTarget,
     brush: &'a ID2D1SolidColorBrush,
     cx: f32,
     top: f32,
@@ -721,7 +721,7 @@ fn agentes_anima() -> bool {
         return false;
     }
     if st.mode == Mode::Peek {
-        return matches!(st.peek.glyph, PEEK_CLAUDE | PEEK_CODEX) && anim::now() - st.mode_at < 1400.0;
+        return matches!(st.peek.glyph, PEEK_CLAUDE | PEEK_CODEX) && anim::now() - st.mode_at < if st.peek.glyph == PEEK_CLAUDE { 4800.0 } else { 1400.0 };
     }
     st.mode == Mode::Open && ia().paginas && pag().atual == 3 && !st.cl.vivas.is_empty()
 }
@@ -819,7 +819,15 @@ unsafe fn agente_peek_icone(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, 
         };
         agent_burst(dc, br, c, burst, accent, variant);
     }
-    agente_mascote(dc, br, codex, c.x, c.y + 7.5, 1.5, Gesto::Pula, time, 0.0);
+    let ending = match FIM_VISTO.load(Ordering::Relaxed) % 3 {
+        0 => Clawd::Dance,
+        1 => Clawd::Happy,
+        _ => Clawd::Jump,
+    };
+    if codex || t < 1.4 || t > 1.4 + ending.clip().2 as f32 / 1000.0 || time.is_none()
+        || !s().clawd.draw(dc, ending, ((t - 1.4) * 1000.0) as u32, c, 23.0, 21.0) {
+        agente_mascote(dc, br, codex, c.x, c.y + 7.5, 1.5, Gesto::Pula, time, 0.0);
+    }
     let u = ((t - 0.77) / 0.34).clamp(0.0, 1.0);
     if u > 0.0 {
         let k = 1.0 + 2.7 * (u - 1.0).powi(3) + 1.7 * (u - 1.0).powi(2);
@@ -884,19 +892,16 @@ unsafe fn agentes_fechada(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, wi
     let vivas = agentes_vivos();
     let t = claude_tempo();
     let p = (closed_h * 0.064).clamp(1.0, 1.48);
-    let base = cy + 5.0 * p;
     let mut x = wing_l + 7.0;
-    let mut tipos: Vec<&crate::ilha_claude::Viva> = Vec::new();
-    for v in &vivas {
-        if !tipos.iter().any(|o| o.codex == v.codex) {
-            tipos.push(v);
-        }
-    }
+    let tipos: Vec<&Viva> = [false, true].into_iter().filter_map(|codex| {
+        vivas.iter().filter(|v| v.codex == codex).max_by_key(|v| activity_priority(v))
+    }).collect();
     if tipos.is_empty() {
         draw_claude_fechada(dc, br, wing_l, wing_r, cy, closed_h);
         return;
     }
-    let paired = tipos.len() == 2 && vivas.len() == 2;
+    let travel = s().stage.travel;
+    let paired = tipos.len() == 2 && vivas.len() == 2 && travel == 0.0 && tipos.iter().all(|v| v.activity == Activity::Working);
     let cue = t.filter(|_| paired).map(|ms| AgentCue::at(ms / 1000.0, true)).unwrap_or_default();
     let exchange = matches!(cue.act, AgentAct::Rally | AgentAct::Heart | AgentAct::Duet | AgentAct::Finale);
     let gap = match cue.act {
@@ -907,8 +912,19 @@ unsafe fn agentes_fechada(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, wi
     };
     for (index, v) in tipos.iter().enumerate() {
         let w = agente_largura(v.codex, p);
-        let (gesture, offset) = if paired { (Gesto::Paired(index == 1), 0.0) } else { (Gesto::Trabalha, agente_hash(&v.id)) };
-        agente_mascote(dc, br, v.codex, x + w / 2.0, base, p, gesture, t, offset);
+        let gesture = if paired { Gesto::Paired(index == 1) } else { Gesto::Trabalha };
+        let cx = x + w / 2.0;
+        if travel < 0.96 {
+            let unit = p * (1.0 - travel);
+            session_mascot(dc, br, v, cx, cy + 5.0 * unit, unit, t, gesture);
+        }
+        let mark = v.activity != Activity::Working && (vivas.len() <= 2 || matches!(v.activity, Activity::Asking | Activity::Approval));
+        if travel > 0.0 {
+            activity_mark(dc, br, pt(cx, cy), v.activity, activity_clock(v, t), travel * 1.45, v.codex);
+        } else if mark {
+            activity_mark(dc, br, pt(x + w + 5.2, cy), v.activity, activity_clock(v, t), 1.06, v.codex);
+        }
+        if mark { x += 9.5; }
         if exchange && index == 0 {
             agent_exchange(dc, br, x + w, gap, cy, cue);
         }
@@ -936,11 +952,12 @@ unsafe fn agentes_linhas(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, l: 
         br.SetColor(&tinta(&col(cor.r, cor.g, cor.b, 0.12)));
         dc.FillRoundedRectangle(&comum::rr(row, 10.0, 10.0), br);
         let p = 1.5;
-        agente_mascote(dc, br, v.codex, row.left + 17.0, row.top + 27.0, p, Gesto::Trabalha, t, agente_hash(&v.id));
+        session_mascot(dc, br, v, row.left + 17.0, row.top + 25.5, p, t, Gesto::Trabalha);
         let titulo = if v.nome.is_empty() { v.projeto.clone() } else { v.nome.clone() };
         text(dc, br, &titulo, &f.sub, rf(row.left + 36.0, row.top + 3.0, row.right - 56.0, row.top + 19.0), WHITE);
         let quem = if v.codex { "Codex" } else { "Claude" };
-        let sub = if v.projeto.is_empty() || v.projeto == titulo { format!("{quem} · {}", tr("Trabalhando")) } else { format!("{quem} · {}", v.projeto) };
+        let status = activity_label(v.activity);
+        let sub = if v.projeto.is_empty() || v.projeto == titulo { format!("{quem} · {status}") } else { format!("{quem} · {status} · {}", v.projeto) };
         agente_brilho(dc, br, &sub, &f.small, rf(row.left + 36.0, row.top + 18.0, row.right - 8.0, row.top + 33.0), cor, t);
         if v.desde_ms > 0 {
             text(dc, br, &claude_dur(agora - v.desde_ms), &f.small_r, rf(row.right - 56.0, row.top + 3.0, row.right - 10.0, row.top + 19.0), cor);
