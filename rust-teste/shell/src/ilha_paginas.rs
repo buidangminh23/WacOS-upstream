@@ -13,8 +13,13 @@ struct Paginas {
     dir: f32,
     filtro: usize,
     acordado: bool,
+    sessions: bool,
+    previews: bool,
+    first_session: usize,
+    session_count: usize,
+    session_links: [Option<String>; 2],
 }
-static PAG: Global<Paginas> = Global::new(Paginas { atual: 1, at: 0.0, dir: 0.0, filtro: 0, acordado: false });
+static PAG: Global<Paginas> = Global::new(Paginas { atual: 1, at: 0.0, dir: 0.0, filtro: 0, acordado: false, sessions: true, previews: true, first_session: 0, session_count: 0, session_links: [None, None] });
 fn pag() -> &'static mut Paginas {
     PAG.get()
 }
@@ -27,6 +32,7 @@ fn pag_ir(i: usize) {
     }
     p.dir = if i > p.atual { 1.0 } else { -1.0 };
     p.atual = i;
+    p.first_session = 0;
     p.at = if anim::reduce_motion() { -1e9 } else { anim::now() };
     s().clip_top = 0;
     start_frames();
@@ -145,6 +151,11 @@ unsafe fn pag_topo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF)
         add_hit(HitId::PagAba, r, i as i32);
     }
     text(dc, br, &tr(PAG_NOME[p.atual]), &fonte_painel(13.0, DWRITE_FONT_WEIGHT_BOLD), rf(seg.right + 12.0, cy - 10.0, seg.right + 170.0, cy + 10.0), WHITE);
+    if p.atual == 3 {
+        session_controls(dc, br, b.right - 51.0, cy);
+        pag_orbe(dc, br, b.right - 26.0, cy, "gearshape.fill", false, 1);
+        return;
+    }
     let l = comum::windows::Win32::System::SystemInformation::GetLocalTime();
     let data = format!("{} {} · {:02}:{:02}", comum::idioma::day_name(l.wDayOfWeek as i32, 1), l.wDay, l.wHour, l.wMinute);
     let dx = b.right - 52.0;
@@ -332,7 +343,7 @@ fn pag_ia_dados() -> (Vec<PagProv>, Vec<PagSessao>) {
     }
     let mut prov = Vec::new();
     let mut ses = Vec::new();
-    if let Some(r) = crate::ia_uso::resumo() {
+    if let Some(r) = crate::ia_uso::notch_summary() {
         for p in [&r.claude, &r.codex].into_iter().flatten() {
             let linhas = p
                 .limites
@@ -418,6 +429,7 @@ unsafe fn pag_corpo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF
             draw_medio_home(dc, br, rf(b.left, b.top - 14.0, b.right, b.top - 14.0 + h));
         }
         2 => pag_agenda(dc, br, b),
+        3 if pag().sessions => session_list(dc, br, rf(b.left, b.top - 10.0, b.right, b.bottom)),
         _ => pag_ia(dc, br, b),
     }
 }
@@ -454,6 +466,7 @@ unsafe fn draw_paginas(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: Re
 fn pag_clique(h: Hit) -> bool {
     match h.id {
         HitId::PagAba => pag_ir(h.arg as usize),
+        HitId::PagSessions => session_action(h.arg),
         HitId::PagFiltro => {
             pag().filtro = h.arg as usize;
             s().clip_top = 0;
@@ -486,6 +499,10 @@ fn pag_roda(d: i32, horizontal: bool) -> bool {
         return false;
     }
     if d == 0 {
+        return true;
+    }
+    if !horizontal && pag().atual == 3 && pag().sessions && pag().session_count > 2 {
+        session_scroll(-d);
         return true;
     }
     if !horizontal && pag().atual == 0 && st.clips.len() > PAG_CARTOES {

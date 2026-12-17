@@ -53,6 +53,8 @@ fn claude_timers() {
     let st = s();
     let ms = if claude_anima() && !crate::leve::tela_apagada() && !anim::reduce_motion() {
         if crate::leve::economia() { 100 } else { 33 }
+    } else if st.shown && st.mode == Mode::Open && ia().paginas && pag().atual == 3 && !crate::leve::tela_apagada() {
+        1000
     } else {
         0
     };

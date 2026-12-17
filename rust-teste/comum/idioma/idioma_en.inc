@@ -811,6 +811,8 @@
 { L"IA", L"AI" },
 { L"Claude terminou", L"Claude finished" },
 { L"Codex terminou", L"Codex finished" },
+{ L"Tudo em dia", L"All caught up" },
+{ L"Nenhuma sessão nas últimas 24 h", L"No sessions in the last 24 hours" },
 { L"Iniciando", L"Starting" },
 { L"Pensando", L"Thinking" },
 { L"Editando", L"Editing" },

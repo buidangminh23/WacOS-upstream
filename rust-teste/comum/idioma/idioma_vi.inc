@@ -675,6 +675,8 @@
 { L"IA", L"AI" },
 { L"Claude terminou", L"Claude đã xong" },
 { L"Codex terminou", L"Codex đã xong" },
+{ L"Tudo em dia", L"Đã xem hết" },
+{ L"Nenhuma sessão nas últimas 24 h", L"Chưa có phiên nào trong 24 giờ qua" },
 { L"Iniciando", L"Bắt đầu" },
 { L"Pensando", L"Đang suy nghĩ" },
 { L"Editando", L"Đang chỉnh sửa" },

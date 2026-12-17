@@ -413,6 +413,7 @@ enum HitId {
     PagFiltro,
     PagOrbe,
     PagTarefa,
+    PagSessions,
     PedidoBtn,
 }
 #[derive(Clone, Copy)]
@@ -3334,7 +3335,7 @@ fn add_hit(id: HitId, r: RectF, arg: i32) {
 }
 fn hover(id: HitId, arg: i32) -> bool {
     let st = s();
-    st.hover_hit == id && (st.hover_arg == arg || !matches!(id, HitId::Clip | HitId::Shelf | HitId::Tab | HitId::MedioTab | HitId::Preset | HitId::IaSub | HitId::IaItem | HitId::Painel | HitId::MCor | HitId::MOlhos | HitId::MAcess | HitId::MHumor | HitId::MTipo | HitId::Sugestao | HitId::Roda | HitId::TRecente | HitId::Tarefa | HitId::Quick | HitId::ChatMsg | HitId::AjToggle | HitId::AjPagina | HitId::AjCc | HitId::AjSlider | HitId::ConvItem | HitId::ConvApaga | HitId::IaMenu | HitId::VzSo | HitId::VzLinguaItem | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::ChatOuvir | HitId::TemaIlha | HitId::VzPagina | HitId::GuiaPonto | HitId::Fonte | HitId::AjOuvir | HitId::AjWModelo | HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa | HitId::PedidoBtn))
+    st.hover_hit == id && (st.hover_arg == arg || !matches!(id, HitId::Clip | HitId::Shelf | HitId::Tab | HitId::MedioTab | HitId::Preset | HitId::IaSub | HitId::IaItem | HitId::Painel | HitId::MCor | HitId::MOlhos | HitId::MAcess | HitId::MHumor | HitId::MTipo | HitId::Sugestao | HitId::Roda | HitId::TRecente | HitId::Tarefa | HitId::Quick | HitId::ChatMsg | HitId::AjToggle | HitId::AjPagina | HitId::AjCc | HitId::AjSlider | HitId::ConvItem | HitId::ConvApaga | HitId::IaMenu | HitId::VzSo | HitId::VzLinguaItem | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::ChatOuvir | HitId::TemaIlha | HitId::VzPagina | HitId::GuiaPonto | HitId::Fonte | HitId::AjOuvir | HitId::AjWModelo | HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa | HitId::PagSessions | HitId::PedidoBtn))
 }
 fn layer_op(dc: &ID2D1DeviceContext, op: f32, mask: Option<ID2D1Geometry>, opb: Option<ID2D1Brush>, bounds: RectF) {
     let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: bounds, geometricMask: std::mem::ManuallyDrop::new(mask), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: op, opacityBrush: std::mem::ManuallyDrop::new(opb), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
@@ -8012,7 +8013,7 @@ fn click_hit(h: Hit, p: Ponto) {
         HitId::TemaIlha => px_tema_escolhe(h.arg),
         HitId::Tab => set_tab(h.arg as usize),
         HitId::PagOrbe if h.arg == 1 => click_hit(Hit { id: HitId::Gear, ..h }, p),
-        HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa => {
+        HitId::PagAba | HitId::PagFiltro | HitId::PagOrbe | HitId::PagTarefa | HitId::PagSessions => {
             pag_clique(h);
         }
         HitId::MedioBtn => {
@@ -8661,6 +8662,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                             st.tab = TAB_CLAUDE;
                             if ia().paginas {
                                 pag().atual = 3;
+                                pag().first_session = 0;
                             }
                         }
                         st.open_on = true;
@@ -9160,6 +9162,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     st.tab = TAB_CLAUDE;
                     if ia().paginas {
                         pag().atual = 3;
+                        pag().first_session = 0;
                     }
                 }
                 st.open_on = true;
@@ -10007,9 +10010,11 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
             pag().atual = match m {
                 "paginas-clip" => 0,
                 "paginas-agenda" => 2,
-                "paginas-ia" => 3,
+                "paginas-ia" | "paginas-sessions" | "paginas-recent" => 3,
                 _ => 1,
             };
+            pag().sessions = m != "paginas-ia";
+            if m == "paginas-recent" { st.cl.vivas.clear(); }
             pag().at = -1e9;
         }
         "aberta" => {
@@ -10136,6 +10141,7 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
 include!("ilha_painel.rs");
 include!("ilha_claude_ui.rs");
 include!("ilha_paginas.rs");
+include!("ilha_sessions.rs");
 include!("ilha_agentes.rs");
 include!("ilha_agent_motion.rs");
 include!("ilha_pedido.rs");
