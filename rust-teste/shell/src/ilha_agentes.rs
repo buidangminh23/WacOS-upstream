@@ -23,6 +23,11 @@ fn agente_largura(codex: bool, p: f32) -> f32 {
 }
 
 unsafe fn codex_cloud(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, center: Ponto, size: f32, pose: &AgentPose) {
+    let mut old = mat::ident();
+    if pose.tilt != 0.0 {
+        dc.GetTransform(&mut old);
+        dc.SetTransform(&mat::mul(&mat::rot(pose.tilt, center.x, center.y), &old));
+    }
     let unit = size / 16.0;
     let ux = unit * (1.0 + 0.55 * pose.squash);
     let uy = unit * (1.0 - pose.squash);
@@ -44,14 +49,59 @@ unsafe fn codex_cloud(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, center
     }
     let style = redondo();
     let eye = |x: f32, y: f32| point(x + pose.gaze, y - 0.33 * pose.wave);
-    let span = 2.1 * (1.0 - pose.blink);
     let stroke = (1.32 * unit).max(1.0);
-    br.SetColor(&agent_color(0x080e27, 1.0));
-    for y in [-span, span] {
-        dc.DrawLine(eye(-3.65, y), eye(-2.0, 0.0), br, stroke, style.as_ref());
+    if pose.scan > 0.0 {
+        let y = 6.1 - pose.sweep * 12.2;
+        let half = (44.0 - y * y).sqrt();
+        for (width, opacity) in [(3.2, 0.24), (1.0, 0.98)] {
+            br.SetColor(&agent_color(0xafffff, pose.scan * opacity));
+            dc.DrawLine(point(-half, y), point(half, y), br, width * unit, style.as_ref());
+        }
     }
-    br.SetColor(&agent_color(0x080e27, 1.0 - 0.38 * pose.pulse));
-    dc.DrawLine(eye(0.5, 2.1), eye(3.8, 2.1), br, stroke, style.as_ref());
+    let normal = 1.0 - pose.thinking - pose.smile;
+    if normal > 0.0 {
+        let span = 2.1 * (1.0 - pose.blink);
+        br.SetColor(&agent_color(0x080e27, normal));
+        for y in [-span, span] {
+            dc.DrawLine(eye(-3.65, y), eye(-2.0, 0.0), br, stroke, style.as_ref());
+        }
+        br.SetColor(&agent_color(0x080e27, normal * (1.0 - 0.38 * pose.pulse)));
+        dc.DrawLine(eye(0.5, 2.1), eye(3.8, 2.1), br, stroke, style.as_ref());
+    }
+    if pose.thinking > 0.0 {
+        for i in 0..3 {
+            let bounce = (pose.beat - i as f32 * 1.23).sin().max(0.0).powi(2);
+            let radius = unit * (0.95 + 0.36 * bounce);
+            br.SetColor(&agent_color(0x080e27, pose.thinking * (0.65 + 0.35 * bounce)));
+            dc.FillEllipse(&ell(point((i as f32 - 1.0) * 3.4, 0.85 - 2.15 * bounce), radius, radius), br);
+        }
+    }
+    if pose.smile > 0.0 {
+        br.SetColor(&agent_color(0x080e27, pose.smile));
+        for x in [-2.92, 2.92] {
+            for side in [-1.0, 1.0] {
+                dc.DrawLine(eye(x + side * 1.38, 0.05), eye(x, -1.72), br, stroke, style.as_ref());
+            }
+        }
+        for side in [-1.0, 1.0] {
+            dc.DrawLine(eye(side * 1.38, 1.56), eye(0.0, 2.52), br, stroke * 0.82, style.as_ref());
+        }
+    }
+    if pose.tilt != 0.0 {
+        dc.SetTransform(&old);
+    }
+    if pose.orbit > 0.0 {
+        let (sn, cs) = pose.angle.sin_cos();
+        for (sign, rgb) in [(-1.0, 0xffdd83), (1.0, 0xb4ffff)] {
+            let x = sign * 7.92 * cs;
+            let y = sign * 5.25 * sn;
+            let radius = pose.orbit * (1.15 + 0.27 * sn * sign);
+            br.SetColor(&agent_color(rgb, pose.orbit));
+            for (dx, dy) in [(radius, 0.0), (0.0, radius)] {
+                dc.DrawLine(point(x - dx, y - dy), point(x + dx, y + dy), br, 0.98 * unit, style.as_ref());
+            }
+        }
+    }
 }
 
 unsafe fn claude_logo_path(dc: &ID2D1DeviceContext) -> Option<ID2D1PathGeometry1> {
@@ -103,33 +153,72 @@ struct AgentPose {
     blink: f32,
     pulse: f32,
     typing: f32,
+    salute: f32,
+    wink: f32,
+    lens: f32,
+    shades: f32,
+    sweep: f32,
+    thinking: f32,
+    beat: f32,
+    angle: f32,
+    orbit: f32,
+    scan: f32,
+    tilt: f32,
+    smile: f32,
+}
+
+const AGENT_LOOP: f64 = 12.0;
+
+fn agent_ease(t: f32) -> f32 {
+    let u = t.clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
 }
 
 fn agent_pose(codex: bool, gesture: Gesto, seconds: Option<f64>) -> AgentPose {
     use std::f32::consts::{PI, TAU};
     let mut pose = AgentPose::default();
     let Some(time) = seconds else { return pose };
-    let phase = |period: f64| (time.rem_euclid(period) / period) as f32 * TAU;
-    let blink = (time + if codex { 1.2 } else { 0.0 }).rem_euclid(3.8);
-    pose.blink = (1.0 - ((blink - 2.7) as f32 / 0.095).abs()).max(0.0);
+    let cycle = time.rem_euclid(AGENT_LOOP) as f32;
+    let phase = |beats: f32| TAU * (cycle * beats / AGENT_LOOP as f32).fract();
+    let scene = |start: f32, end: f32, fade: f32| agent_ease((cycle - start).min(end - cycle) / fade);
+    let blink = (cycle + if codex { 1.2 } else { 0.0 }).rem_euclid(4.0);
+    pose.blink = (1.0 - ((blink - 2.7) / 0.095).abs()).max(0.0);
     match gesture {
         Gesto::Trabalha if codex => {
-            let hover = phase(1.85).sin();
-            pose.lift = 0.18 + 0.56 * hover;
-            pose.stride = phase(1.85).cos();
-            pose.pulse = 0.5 + 0.5 * phase(1.1).sin();
-            pose.gaze = 0.35 * phase(3.7).sin();
+            pose.lift = 0.13 + 0.54 * phase(7.0).sin();
+            pose.pulse = 0.5 + 0.5 * phase(11.0).sin();
+            pose.gaze = 0.48 * phase(3.0).sin();
+            pose.thinking = scene(0.3, 1.95, 0.24);
+            pose.beat = phase(15.0);
+            pose.orbit = scene(2.5, 4.3, 0.34) + scene(6.0, 7.7, 0.32);
+            pose.angle = phase(10.0);
+            pose.tilt = 16.0 * scene(4.4, 5.95, 0.35) * phase(8.0).sin();
+            let roll = agent_ease((cycle - 6.38) / 0.93);
+            if roll > 0.0 && roll < 1.0 {
+                pose.tilt += 360.0 * roll;
+            }
+            pose.scan = scene(8.1, 9.9, 0.23);
+            pose.sweep = ((cycle - 8.1) / 1.8).clamp(0.0, 1.0);
+            pose.smile = scene(10.53, 11.66, 0.20);
+            pose.tilt += 9.0 * pose.smile * phase(15.0).cos();
         }
         Gesto::Trabalha => {
-            let cycle = time.rem_euclid(4.8) as f32;
-            let open = ((cycle - 1.06).min(3.75 - cycle) / 0.28).clamp(0.0, 1.0);
-            pose.typing = open * open * (3.0 - 2.0 * open);
-            pose.pulse = 0.5 + 0.5 * phase(0.36).cos();
-            let beat = phase(0.86);
-            pose.stride = beat.sin() * (1.0 - pose.typing) + phase(0.36).sin() * pose.typing;
+            pose.typing = scene(1.83, 4.3, 0.28) + scene(7.05, 9.65, 0.28);
+            pose.pulse = 0.5 + 0.5 * phase(33.0).cos();
+            pose.salute = scene(0.18, 1.53, 0.24);
+            pose.wink = scene(0.72, 1.08, 0.09);
+            pose.lens = scene(4.63, 6.78, 0.32);
+            pose.shades = scene(9.93, 11.81, 0.31);
+            pose.sweep = agent_ease((cycle - 10.33) / 0.95);
+            let beat = phase(14.0);
+            let walk = 1.0 - pose.typing - pose.lens - pose.salute;
+            pose.stride = beat.sin() * walk + phase(33.0).sin() * pose.typing;
             pose.lift = (0.42 - 0.24 * pose.typing) * pose.stride.powi(2);
             pose.squash = 0.036 * (2.0 * beat).cos();
-            pose.gaze = 0.42 * (phase(4.3).sin() * 2.5).tanh();
+            pose.gaze = 0.42 * (phase(3.0).sin() * 2.5).tanh();
+            pose.gaze += pose.lens * 0.68 * phase(9.0).sin();
+            pose.beat = phase(27.0);
+            pose.tilt = 4.8 * pose.shades * beat.sin();
         }
         Gesto::Pula => {
             let t = time as f32;
@@ -144,6 +233,12 @@ fn agent_pose(codex: bool, gesture: Gesto, seconds: Option<f64>) -> AgentPose {
                 + 0.105 * arc(0.84, 0.12) + 0.026 * arc(1.24, 0.14);
             pose.wave = (jump * 1.6).min(1.0) + 0.4 * rebound;
             pose.pulse = jump;
+            if codex {
+                pose.smile = pose.wave;
+                pose.tilt = 14.0 * jump * (TAU * (t - 0.30) / 0.54).sin();
+            } else {
+                pose.wink = scene(0.48, 0.74, 0.07) * jump;
+            }
             pose.blink = (PI * arc(0.82, 0.16) * 0.5).sin();
         }
         Gesto::Espia => pose.gaze = 0.78 * (phase(4.8).sin() * 2.0).tanh(),
@@ -175,7 +270,8 @@ impl AgentSprite<'_> {
             b(x + 0.38 * step, 7.0, 1.0, 3.0 - step - pose.wave, 0xe39072);
         }
         for (x, side) in [(-8.0, -1.0), (5.5, 1.0)] {
-            let y = 4.0 + 0.75 * side * pose.stride - 2.65 * pose.wave;
+            let raise = if side > 0.0 { pose.salute * (2.15 + 1.3 * pose.beat.sin()) } else { 0.0 };
+            let y = 4.0 + 0.75 * side * pose.stride - 2.65 * pose.wave - raise;
             b(x, y, 2.5, 2.0, 0xd96d4e);
             b(x, y, 2.5, 1.6, 0xed906a);
         }
@@ -184,9 +280,40 @@ impl AgentSprite<'_> {
         b(-6.0, 0.0, 12.0, 0.58, 0xf5a788);
         b(-6.0, 0.5, 0.48, 6.0, 0xf5966d);
         for x in [-3.5, 3.5] {
-            let h = 1.68 - pose.blink * 1.03;
-            let w = 1.2 + pose.blink * 1.05;
+            let blink = if x > 0.0 { pose.blink.max(pose.wink) } else { pose.blink };
+            let h = 1.68 - blink * 1.03;
+            let w = 1.2 + blink * 1.05;
             b(x + pose.gaze - w * 0.5, 3.1 - h * 0.5, w, h, 0x21161b);
+        }
+        if pose.lens > 0.0 {
+            let x = self.cx + (3.5 + pose.gaze) * self.x_unit;
+            let y = self.top + (3.1 + 2.1 * (1.0 - pose.lens)) * self.y_unit;
+            let r = 2.62 * self.x_unit * pose.lens;
+            let glass = ell(pt(x, y), r, r);
+            self.brush.SetColor(&agent_color(0x243445, pose.lens));
+            self.dc.DrawLine(pt(x + 0.65 * r, y + 0.65 * r), pt(x + 1.47 * r, y + 1.49 * r), self.brush, 1.28 * self.x_unit, redondo().as_ref());
+            self.dc.FillEllipse(&glass, self.brush);
+            self.brush.SetColor(&agent_color(0x8bdcff, pose.lens));
+            self.dc.FillEllipse(&ell(pt(x, y), r * 0.74, r * 0.74), self.brush);
+            self.brush.SetColor(&agent_color(0x172336, pose.lens));
+            self.dc.FillEllipse(&ell(pt(x, y), r * 0.34, r * 0.45), self.brush);
+            self.brush.SetColor(&agent_color(0xffffff, pose.lens));
+            self.dc.FillEllipse(&ell(pt(x - 0.34 * r, y - 0.38 * r), r * 0.2, r * 0.2), self.brush);
+        }
+        if pose.shades > 0.0 {
+            let h = pose.shades;
+            let y = 1.85 * h;
+            b(-6.0, y, 12.0, 0.85 * h, 0x171929);
+            for x in [-5.3, 0.9] {
+                b(x, y, 4.4, 2.6 * h, 0x161828);
+                b(x + 0.62, y + 2.35 * h, 3.16, 0.75 * h, 0x161828);
+                let shine = (pose.sweep * std::f32::consts::PI).sin().max(0.0);
+                if shine > 0.0 {
+                    let sx = x + 0.3 + 2.24 * pose.sweep;
+                    b(sx, y + h * 1.36, shine, 0.86 * h, 0x7ac8ff);
+                    b(sx + 0.71, y + h * 0.52, shine, 0.86 * h, 0xe4f6ff);
+                }
+            }
         }
         if pose.typing > 0.0 {
             let height = 5.6 * pose.typing;
@@ -210,7 +337,15 @@ unsafe fn agente_mascote(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, cod
         codex_cloud(dc, br, pt(cx, top + 5.0 * y_unit), size, &pose);
     } else {
         let sprite = AgentSprite { dc, brush: br, cx, top, x_unit: p * (1.0 + 0.55 * pose.squash), y_unit };
+        let mut old = mat::ident();
+        if pose.tilt != 0.0 {
+            dc.GetTransform(&mut old);
+            dc.SetTransform(&mat::mul(&mat::rot(pose.tilt, cx, top + 5.0 * y_unit), &old));
+        }
         sprite.crab(&pose);
+        if pose.tilt != 0.0 {
+            dc.SetTransform(&old);
+        }
     }
     if g == Gesto::Espia {
         let y = top - p * (1.0 + pose.gaze * 0.55);
@@ -221,7 +356,7 @@ unsafe fn agente_mascote(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, cod
             let phase = seconds.map_or(0.0, |s| (s / 1.2 - i as f64 * 0.17).rem_euclid(1.0) as f32);
             let wave = (std::f32::consts::TAU * phase).sin().max(0.0).powi(2);
             let x = cx + (i as f32 - 1.0) * p * 2.5;
-            let y = base - p * (12.1 + wave * 1.45);
+            let y = base - p * (if codex { 13.1 } else { 12.1 } + wave * 1.45);
             let radius = p * (0.57 + 0.16 * wave);
             br.SetColor(&agent_color(if codex { 0x8aceff } else { 0xffac7a }, 0.5 + 0.5 * wave));
             dc.FillRectangle(&rf(x - radius, y - radius, x + radius, y + radius), br);
@@ -413,11 +548,30 @@ mod agent_motion_tests {
     #[test]
     fn cloud_clears_the_closed_pill_border() {
         let unit = 22.0 * 0.064;
-        let radius = super::agente_largura(true, unit) / 2.0;
-        for frame in 0..=480 {
+        let radius = super::agente_largura(true, unit) * 8.12 / 16.0;
+        for frame in 0..=1200 {
             let pose = agent_pose(true, Gesto::Trabalha, Some(frame as f64 / 100.0));
             assert!(pose.lift.abs() * unit + radius < 9.0);
         }
+    }
+
+    #[test]
+    fn work_scenes_repeat_without_overlapping_props() {
+        let mut seen = [false; 8];
+        for frame in 0..1200 {
+            let t = frame as f64 / 100.0;
+            let crab = agent_pose(false, Gesto::Trabalha, Some(t));
+            let cloud = agent_pose(true, Gesto::Trabalha, Some(t));
+            assert!(crab.lens + crab.typing + crab.salute + crab.shades <= 1.0);
+            assert!(cloud.smile + cloud.thinking + cloud.scan + cloud.orbit <= 1.0);
+            let activities = [crab.lens, crab.typing, crab.salute, crab.shades, cloud.smile, cloud.thinking, cloud.scan, cloud.orbit];
+            for (present, weight) in seen.iter_mut().zip(activities) {
+                *present |= weight > 0.99;
+            }
+            let next = agent_pose(true, Gesto::Trabalha, Some(t + super::AGENT_LOOP));
+            assert!((cloud.tilt - next.tilt).abs() < 0.001);
+        }
+        assert!(seen.into_iter().all(|v| v));
     }
 
     #[test]
@@ -425,6 +579,7 @@ mod agent_motion_tests {
         for codex in [false, true] {
             for mode in [Gesto::Trabalha, Gesto::Espia, Gesto::Pula] {
                 let pose = agent_pose(codex, mode, None);
+                assert_eq!(pose.lens + pose.typing + pose.salute + pose.shades + pose.smile + pose.thinking + pose.scan + pose.orbit + pose.tilt.abs(), 0.0);
                 assert_eq!((pose.lift, pose.stride, pose.blink, pose.squash), (0.0, 0.0, 0.0, 0.0));
             }
         }
