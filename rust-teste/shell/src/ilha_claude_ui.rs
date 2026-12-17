@@ -47,7 +47,7 @@ fn claude_chegou() {
 /// a estrela anda: atividade fechada, as barrinhas trocadas pela estrela na música, ou a aba aberta com ele trabalhando
 fn claude_anima() -> bool {
     let st = s();
-    agentes_anima() || st.shown && claude_ativo() && (st.mode == Mode::Claude || (st.mode == Mode::Media && !st.t_run) || (st.mode == Mode::Open && !ia().paginas && st.tab == TAB_CLAUDE))
+    (st.shown && st.mode == Mode::Open && ia().paginas && pag().atual == 3 && pag().wardrobe) || agentes_anima() || st.shown && claude_ativo() && (st.mode == Mode::Claude || (st.mode == Mode::Media && !st.t_run) || (st.mode == Mode::Open && !ia().paginas && st.tab == TAB_CLAUDE))
 }
 fn claude_timers() {
     let st = s();

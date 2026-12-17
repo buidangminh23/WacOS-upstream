@@ -4077,7 +4077,7 @@ fn masc_cor() -> Cor {
     P[a.m_cor]
 }
 /// um polígono cheio (chapéus, chifrinhos, laço, orelhas)
-unsafe fn poligono(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &[Ponto]) {
+unsafe fn poligono(dc: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, p: &[Ponto]) {
     if p.len() < 3 {
         return;
     }
@@ -8663,6 +8663,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                             if ia().paginas {
                                 pag().atual = 3;
                                 pag().first_session = 0;
+                                pag().wardrobe = false;
                             }
                         }
                         st.open_on = true;
@@ -9163,6 +9164,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     if ia().paginas {
                         pag().atual = 3;
                         pag().first_session = 0;
+                        pag().wardrobe = false;
                     }
                 }
                 st.open_on = true;
@@ -10010,10 +10012,16 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
             pag().atual = match m {
                 "paginas-clip" => 0,
                 "paginas-agenda" => 2,
-                "paginas-ia" | "paginas-sessions" | "paginas-recent" => 3,
+                "paginas-ia" | "paginas-sessions" | "paginas-recent" | "paginas-wardrobe" => 3,
                 _ => 1,
             };
             pag().sessions = m != "paginas-ia";
+            pag().wardrobe = m == "paginas-wardrobe";
+            pag().wardrobe_page = shell::setting("wardrobe_page", "0").parse::<usize>().unwrap_or(0).min(WARDROBE_PAGES - 1);
+            if let Ok(idx) = shell::setting("agent_duel", "").parse::<usize>() {
+                pag().duel_since = Some(0.0);
+                pag().duel_index = idx % TEAM_COUNT;
+            }
             if m == "paginas-recent" { st.cl.vivas.clear(); }
             pag().at = -1e9;
         }
@@ -10107,6 +10115,7 @@ pub fn foto(tela_w: f32, estilo: &str, modo: &str) {
         _ => {}
     }
     if crate::foto::exemplo() {
+        pag().suit_choice = shell::setting("agent_hero", "").parse::<usize>().ok().filter(|&i| i < HEROES.len());
         let activity = match shell::setting("agent_activity", "").as_str() {
             "start" => Activity::Starting,
             "think" => Activity::Thinking,
