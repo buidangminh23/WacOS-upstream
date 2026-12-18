@@ -385,84 +385,126 @@ impl CommandArrivals {
     }
 }
 
-fn command_path(w: f32, h: f32, side: f32, t: f32) -> Ponto {
-    let x = 0.5 * w + side * (0.20 * w + (0.30 * w + 24.0) * (1.0 - t));
-    pt(x, h + 8.0 + (1.0 - t) * (10.0 + 100.0 * t))
+fn command_ribbon(w: f32, h: f32, inset: f32, radius: f32, side: f32, t: f32, strand: f32, phase: f32) -> Ponto {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let cx = w * 0.5;
+    let edge = cx - inset - radius;
+    let r = radius + 1.8;
+    let bend = FRAC_PI_2 * r;
+    let distance = t * (bend + edge);
+    if distance < bend {
+        let (sn, cs) = (distance / r).sin_cos();
+        return pt(cx + side * (edge + r * cs), h - radius + r * sn);
+    }
+    let u = ((distance - bend) / edge).clamp(0.0, 1.0);
+    let wave = (PI * u).sin().powi(2);
+    let twist = (TAU * u - phase + strand * 2.1 + side * 0.48).sin();
+    let y = 1.8 + 14.2 * agent_ease(u) + wave * (3.4 + 5.8 * twist);
+    pt(cx + side * edge * (1.0 - u), h + y)
 }
 
-unsafe fn command_flight(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, w: f32, h: f32, codex: bool, ms: f32) {
-    let side = if codex { 1.0 } else { -1.0 };
-    let (ink, fold, light) = if codex { (0x609aff, 0x294fb9, 0xafe7ff) } else { (0xff9052, 0xbe4b29, 0xffd697) };
+unsafe fn command_star(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, center: Ponto, radius: f32, angle: f32, color: Cor) {
+    if radius < 0.2 { return; }
+    let (sn, cs) = angle.sin_cos();
+    let points: [Ponto; 32] = std::array::from_fn(|i| {
+        let (y, x) = (std::f32::consts::TAU * i as f32 / 32.0).sin_cos();
+        let (x, y) = (x.powi(3) * radius * 0.84, y.powi(3) * radius);
+        pt(center.x + x * cs - y * sn, center.y + x * sn + y * cs)
+    });
+    br.SetColor(&color);
+    poligono(rt, br, &points);
+}
+
+unsafe fn command_aurora(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, w: f32, h: f32, frames: [Option<f32>; 2]) {
+    let Some(ms) = frames.into_iter().flatten().reduce(f32::min) else { return };
+    let [left, right] = frames.map(|frame| frame == Some(ms));
+    let radius = s().rb.x.clamp(0.0, h * 0.5);
+    let inset = if notch() { s().rt.x.max(0.0) } else { 0.0 };
     let style = redondo();
-    let line = |a, b, d, rgb, alpha| {
-        br.SetColor(&agent_color(rgb, alpha));
+    let stroke = |a, b, d, rgb, opacity| {
+        br.SetColor(&agent_color(rgb, opacity));
         rt.DrawLine(a, b, br, d, style.as_ref());
     };
-    let path = |t: f32| command_path(w, h, side, t);
-    let flight = (ms - 100.0) / 680.0;
-    let impact = ms - 780.0;
-    if (0.0..1.32).contains(&flight) {
-        for i in 0..16 {
-            let t = flight - 0.02 * i as f32;
-            if t <= 0.0 || t > 1.02 { continue; }
-            let a = path((t - 0.02).max(0.0));
-            let b = path(t.min(1.0));
-            let k = 1.0 - i as f32 / 16.0;
-            line(a, b, 5.0 * k, ink, 0.32 * k);
-            line(a, b, 1.8 * k, light, k);
+    let glow = |c: Ponto, rx, ry, rgb, opacity| {
+        let stops = [(0.0, 1.0), (0.26, 0.58), (0.58, 0.17), (1.0, 0.0)]
+            .map(|(position, k)| D2D1_GRADIENT_STOP { position, color: agent_color(rgb, k * opacity) });
+        let Ok(gs) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else { return };
+        let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: c, gradientOriginOffset: pt(0.0, 0.0), radiusX: rx, radiusY: ry };
+        if let Ok(brush) = rt.CreateRadialGradientBrush(&props, None, &gs) {
+            rt.FillRectangle(&around(c.x, c.y, 2.0 * rx, 2.0 * ry), &brush);
         }
-        let k = agent_ease(flight / 0.16) * agent_ease((1.0 - flight) / 0.12);
-        if k > 0.0 {
-            let c = path(flight);
-            let angle = (90.0 - 200.0 * flight).atan2(0.30 * w + 24.0);
-            let (sin, cos) = angle.sin_cos();
-            let p = |x: f32, y: f32| pt(c.x - side * k * (x * cos - y * sin), c.y + k * (x * sin + y * cos));
-            let tip = p(12.0, 0.0);
-            let wing = p(-11.0, -8.0);
-            let tail = p(-9.0, 8.0);
-            let crease = p(-5.0, 0.0);
-            let keel = p(-6.0, 5.0);
-            for (a, b) in [(wing, crease), (crease, tail), (tail, tip), (tip, wing)] {
-                line(a, b, 2.0 * k, 0x101829, 0.85);
+    };
+    let palette = |side: f32| match (left, right) {
+        (true, true) if side < 0.0 => (0xff467c, 0xff9354, 0xffecad),
+        (true, true) => (0x7946ff, 0x438bff, 0x84faff),
+        (true, _) if side < 0.0 => (0xf52f76, 0xff7057, 0xffc7a2),
+        (true, _) => (0xff643b, 0xffae45, 0xfff6b6),
+        _ if side < 0.0 => (0x7d3fff, 0x9572ff, 0xe9d7ff),
+        _ => (0x2856ff, 0x24bbff, 0x9efffa),
+    };
+    let head = ((ms - 70.0) / 690.0).clamp(0.0, 1.0);
+    let gather = agent_ease((ms - 600.0) / 540.0);
+    let pulse = agent_ease((ms - 630.0) / 160.0) * (1.0 - agent_ease((ms - 805.0) / 450.0));
+    let lift = agent_ease((ms - 1110.0) / 400.0);
+    let center = pt(w * 0.5, h + 16.0 - 14.0 * lift);
+    for side in [-1.0, 1.0] {
+        let (deep, bright, tip) = palette(side);
+        let path = |t, strand| command_ribbon(w, h, inset, radius, side, t, strand, ms * 0.006);
+        let power = agent_ease(head / 0.18) * (1.0 - gather);
+        if power > 0.0 {
+            let point = path(head, 0.0);
+            glow(point, 19.0, 12.0, bright, 0.76 * power);
+            for strand in [-1.0f32, 1.0, 0.0] {
+                let end = head - 0.065 * strand.abs() * (1.0 - head);
+                let start = (end - 0.80).max(gather);
+                if end <= start { continue; }
+                let mut prev = path(start, strand);
+                for j in 1..=36 {
+                    let f = j as f32 / 36.0;
+                    let p = path(start + (end - start) * f, strand);
+                    let k = power * agent_ease(f * 1.3);
+                    if strand == 0.0 {
+                        stroke(prev, p, 8.0, deep, 0.13 * k);
+                        stroke(prev, p, 3.5, bright, 0.42 * k);
+                        stroke(prev, p, 1.45, tip, k);
+                    } else {
+                        stroke(prev, p, 1.1, if strand < 0.0 { bright } else { tip }, k * 0.76);
+                    }
+                    prev = p;
+                }
             }
-            for (a, b, color) in [(wing, crease, 0xffffff), (crease, tail, fold), (keel, tail, light), (keel, p(-1.0, 7.0), ink)] {
-                br.SetColor(&agent_color(color, 1.0));
-                poligono(rt, br, &[a, b, tip]);
-            }
+            command_star(rt, br, point, 4.3 * power, side * 0.25, agent_color(0xffffff, power));
         }
-    }
-    if impact < -60.0 { return; }
-    let anchor = path(1.0);
-    let burst = (impact / 540.0).clamp(0.0, 1.0);
-    let spread = 1.0 - (1.0 - burst).powi(3);
-    if burst < 1.0 {
-        let center = pt(anchor.x, h + 12.0);
-        let r = 6.0 + 29.0 * spread;
-        br.SetColor(&agent_color(ink, 0.85 * (1.0 - burst)));
-        rt.DrawEllipse(&ell(center, r, r * 0.84), br, 1.55, None);
+        if pulse > 0.0 {
+            glow(pt(center.x + side * 7.0, center.y), 32.0, 15.0, deep, 0.78 * pulse);
+            glow(pt(center.x + side * 9.0, center.y), 45.0, 2.4, bright, pulse);
+        }
         for i in 0..8 {
-            let (dy, dx) = (0.12 + i as f32 * 0.415).sin_cos();
-            let ray = |d| pt(center.x + dx * d, center.y + dy * d);
-            let len = r * if i % 2 == 0 { 1.16 } else { 0.92 };
-            line(ray(len * (0.55 + 0.45 * spread)), ray(len), 2.1 - burst, if i % 2 == 0 { light } else { ink }, 1.0 - burst);
+            let delay = (i * 5 % 8) as f32 * 30.0;
+            let t = (ms - 709.0 - delay) / 610.0;
+            if !(0.0..1.0).contains(&t) { continue; }
+            let spread = 1.0 - (1.0 - t).powi(3);
+            let x = (13.0 + (i * 17 % 41) as f32) * spread;
+            let y = ((i * 11 % 27) as f32 - 10.0) * spread + 5.0 * t * t;
+            let p = pt(w * 0.5 + side * x, h + 16.0 + y);
+            let k = agent_ease(t / 0.23) * (1.0 - agent_ease((t - 0.24) / 0.76));
+            if i % 3 == 0 {
+                command_star(rt, br, p, 3.4 * k, side * (t - 0.5), agent_color(tip, k));
+            } else {
+                br.SetColor(&agent_color(if i % 2 == 0 { bright } else { 0xffffff }, k));
+                rt.FillEllipse(&ell(p, k, k), br);
+            }
         }
     }
-    let enter = ((impact + 60.0) / 260.0).clamp(0.0, 1.0) - 1.0;
-    let exit = agent_ease((impact - 550.0) / 210.0);
-    let k = (1.0 + 2.7 * enter.powi(3) + 1.7 * enter.powi(2)) * (1.0 - exit);
-    if k < 0.01 { return; }
-    let c = pt(anchor.x, h + 16.0 * k);
-    let p = |x: f32, y: f32| pt(c.x + k * x, c.y + k * y);
-    for (pad, color, alpha) in [(3.5, ink, 0.16), (1.4, ink, 1.0), (0.0, 0x101725, 1.0)] {
-        let rect = around(c.x, c.y, (28.0 + 2.0 * pad) * k, (19.0 + 2.0 * pad) * k);
-        br.SetColor(&agent_color(color, alpha));
-        rt.FillRoundedRectangle(&comum::rr(rect, (5.0 + pad) * k, (5.0 + pad) * k), br);
+    let size = agent_ease((ms - 615.0) / 190.0) * (1.0 - lift);
+    if size > 0.0 {
+        let angle = -0.72 + 0.72 * agent_ease((ms - 615.0) / 450.0) + lift * 1.57;
+        let r = (8.0 + 5.0 * pulse) * size;
+        let accent = if left && right { 0xffc2fa } else { palette(1.0).1 };
+        glow(center, 1.9 * r, 1.3 * r, accent, 0.9 * size);
+        command_star(rt, br, center, r, angle, agent_color(accent, size));
+        command_star(rt, br, center, r * 0.81, angle, agent_color(0xffffff, size));
     }
-    for dy in [-4.0, 4.0] {
-        line(p(-7.0, dy), p(-2.5, 0.0), 2.2 * k, light, 1.0);
-    }
-    let cursor = agent_ease((impact - 95.0) / 165.0);
-    line(p(0.5, 4.0), p(0.5 + 6.0 * cursor, 4.0), 2.2 * k, 0xffffff, cursor);
 }
 
 #[derive(Default)]
@@ -558,11 +600,7 @@ impl AgentStage {
                     self.actor(&rt, &br, width, height, scene, u, ms, side, codex, show);
                 }
             }
-            for (i, frame) in frames.into_iter().enumerate() {
-                if let Some(ms) = frame {
-                    command_flight(&rt, &br, width, height, i == 1, ms);
-                }
-            }
+            command_aurora(&rt, &br, width, height, frames);
             true
         } else {
             false
@@ -755,14 +793,22 @@ mod agent_stage_tests {
     }
 
     #[test]
-    fn simultaneous_flights_stay_in_separate_lanes_inside_the_stage() {
-        for w in [100.0, 150.0, 300.0, 450.0] {
-            for i in 0..=100 {
-                let t = i as f32 / 100.0;
-                let l = command_path(w, 28.0, -1.0, t);
-                let r = command_path(w, 28.0, 1.0, t);
-                assert!(l.x >= -25.0 && r.x <= w + 25.0 && r.x - l.x >= 39.9);
-                assert!((36.0..=67.0).contains(&l.y) && l.y == r.y);
+    fn ribbons_follow_the_lower_corners_and_meet_at_one_star() {
+        for (w, h, inset, radius) in [(112.0, 22.0, 0.0, 11.0), (150.0, 22.0, 0.0, 11.0), (208.0, 28.0, 6.0, 9.0), (184.0, 24.0, 0.0, 6.0)] {
+            for side in [-1.0, 1.0] {
+                for strand in [-1.0, 0.0, 1.0] {
+                    let mut last = w;
+                    for i in 0..=100 {
+                        let p = command_ribbon(w, h, inset, radius, side, i as f32 / 100.0, strand, i as f32 * 0.07);
+                        let distance = (p.x - w * 0.5) * side;
+                        assert!((0.0..=last).contains(&distance));
+                        assert!((h - radius..=h + 26.0).contains(&p.y));
+                        if distance <= w * 0.5 - inset - radius { assert!(p.y > h); }
+                        last = distance;
+                    }
+                    let end = command_ribbon(w, h, inset, radius, side, 1.0, strand, 0.0);
+                    assert!((end.x - w * 0.5).abs() < 0.001 && (end.y - h - 16.0).abs() < 0.001);
+                }
             }
         }
     }
