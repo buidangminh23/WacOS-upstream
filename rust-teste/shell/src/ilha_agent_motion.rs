@@ -357,30 +357,29 @@ unsafe fn paint_outside(target: Option<&ID2D1DeviceContext>) {
     }
 }
 
-const ARRIVAL_MS: f64 = 1650.0;
+const ARRIVAL_MS: f64 = 2000.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CommandEffect {
-    Aurora,
-    Orbit,
-    Butterfly,
-    Waveform,
-    Constellation,
-    Meteors,
-    Bloom,
-    Fireworks,
-    Ripple,
+    Terminal,
+    Message,
+    Keyboard,
+    Queue,
+    Clipboard,
+    Scanner,
+    Code,
+    Submit,
+    Stream,
 }
 
 impl CommandEffect {
     const ALL: [Self; 9] = [
-        Self::Aurora, Self::Orbit, Self::Butterfly, Self::Waveform, Self::Constellation,
-        Self::Meteors, Self::Bloom, Self::Fireworks, Self::Ripple,
+        Self::Terminal, Self::Message, Self::Keyboard, Self::Queue, Self::Clipboard, Self::Scanner, Self::Code, Self::Submit, Self::Stream,
     ];
 
     fn preview() -> Self {
         shell::setting("agent_effect", "").parse::<usize>().ok()
-            .and_then(|i| Self::ALL.get(i).copied()).unwrap_or(Self::Aurora)
+            .and_then(|i| Self::ALL.get(i).copied()).unwrap_or(Self::Terminal)
     }
 }
 
@@ -442,34 +441,34 @@ impl CommandArrivals {
     }
 }
 
-fn command_ribbon(w: f32, h: f32, inset: f32, radius: f32, side: f32, t: f32, strand: f32, phase: f32) -> Ponto {
-    use std::f32::consts::{FRAC_PI_2, PI, TAU};
-    let cx = w * 0.5;
-    let edge = cx - inset - radius;
-    let r = radius + 1.8;
-    let bend = FRAC_PI_2 * r;
-    let distance = t * (bend + edge);
-    if distance < bend {
-        let (sn, cs) = (distance / r).sin_cos();
-        return pt(cx + side * (edge + r * cs), h - radius + r * sn);
-    }
-    let u = ((distance - bend) / edge).clamp(0.0, 1.0);
-    let wave = (PI * u).sin().powi(2);
-    let twist = (TAU * u - phase + strand * 2.1 + side * 0.48).sin();
-    let y = 1.8 + 14.2 * agent_ease(u) + wave * (3.4 + 5.8 * twist);
-    pt(cx + side * edge * (1.0 - u), h + y)
+#[derive(Clone, Copy)]
+struct ReceiptMotion {
+    appear: f32,
+    send: f32,
+    read: f32,
+    retract: f32,
+    input: Ponto,
+    size: f32,
 }
 
-unsafe fn command_star(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, center: Ponto, radius: f32, angle: f32, color: Cor) {
-    if radius < 0.2 { return; }
-    let (sn, cs) = angle.sin_cos();
-    let points: [Ponto; 32] = std::array::from_fn(|i| {
-        let (y, x) = (std::f32::consts::TAU * i as f32 / 32.0).sin_cos();
-        let (x, y) = (x.powi(3) * radius * 0.84, y.powi(3) * radius);
-        pt(center.x + x * cs - y * sn, center.y + x * sn + y * cs)
-    });
-    br.SetColor(&color);
-    poligono(rt, br, &points);
+impl ReceiptMotion {
+    fn at(effect: CommandEffect, ms: f32) -> Self {
+        use CommandEffect::*;
+        let appear = agent_ease((ms - 90.0) / 240.0);
+        let send = agent_ease((ms - 890.0) / 420.0);
+        let read = agent_ease((ms - 1190.0) / 150.0);
+        let retract = agent_ease((ms - 1620.0) / 230.0);
+        let origin = match effect {
+            Message => -42.0,
+            Clipboard => 40.0,
+            Queue => -22.0,
+            Terminal | Code | Keyboard | Scanner | Submit | Stream => 0.0,
+        };
+        let x = origin * (1.0 - send) + (1.0 - appear) * origin * 0.55;
+        let y = 36.0 + 7.0 * (1.0 - appear) - 26.0 * send + 4.5 * (std::f32::consts::PI * send).sin() * (origin / 42.0).abs();
+        let size = appear * (1.0 - send.powi(2));
+        Self { appear, send, read, retract, input: pt(x, y), size }
+    }
 }
 
 struct CommandInk<'a> {
@@ -510,9 +509,6 @@ impl CommandInk<'_> {
         self.rt.FillEllipse(&ell(c, r, r), self.br);
     }
 
-    unsafe fn star(&self, c: Ponto, r: f32, angle: f32, rgb: u32, opacity: f32) {
-        command_star(self.rt, self.br, c, r, angle, agent_color(rgb, opacity));
-    }
 
     unsafe fn glow(&self, c: Ponto, rx: f32, ry: f32, rgb: u32, opacity: f32) {
         if rx < 0.01 || ry < 0.01 || opacity <= 0.0 { return; }
@@ -525,359 +521,258 @@ impl CommandInk<'_> {
         }
     }
 
+    unsafe fn panel(&self, c: Ponto, w: f32, h: f32, radius: f32, rgb: u32, alpha: f32) {
+        if w <= 0.0 || h <= 0.0 || alpha <= 0.0 { return; }
+        let r = radius.min(w * 0.5).min(h * 0.5);
+        self.br.SetColor(&agent_color(rgb, alpha));
+        self.rt.FillRoundedRectangle(&comum::rr(around(c.x, c.y, w, h), r, r), self.br);
+    }
+
+    unsafe fn rim(&self, c: Ponto, w: f32, h: f32, radius: f32, alpha: f32) {
+        let (_, a, _) = self.palette(-1.0);
+        let (_, b, _) = self.palette(1.0);
+        let shape = comum::rr(around(c.x, c.y, w, h), radius, radius);
+        self.panel(c, w, h, radius, 0x0c1224, alpha);
+        if let Some(brush) = degrade(self.rt, pt(c.x - w * 0.5, c.y), pt(c.x + w * 0.5, c.y),
+            &[(0.0, agent_color(a, alpha)), (0.5, agent_color(0xfffaff, alpha)), (1.0, agent_color(b, alpha))]) {
+            self.rt.DrawRoundedRectangle(&shape, &brush, 1.25, None);
+        }
+    }
+
     unsafe fn draw(&self, effect: CommandEffect, ms: f32) {
-        use CommandEffect::*;
-        let t = ((ms - 75.0) / 1450.0).clamp(0.0, 1.0);
-        let k = agent_ease(t / 0.2) * agent_ease((1.0 - t) / 0.22);
-        if k <= 0.0 { return; }
-        match effect {
-            Aurora => self.aurora(ms),
-            Orbit => self.orbit(t, k),
-            Butterfly => self.butterfly(t, k),
-            Waveform => self.waveform(t, k),
-            Constellation => self.constellation(t, k),
-            Meteors => self.meteors(t),
-            Bloom => self.bloom(t, k),
-            Fireworks => self.fireworks(t),
-            Ripple => self.ripple(t),
+        let motion = ReceiptMotion::at(effect, ms);
+        if motion.appear <= 0.0 || motion.retract >= 1.0 { return; }
+        self.rt.PushAxisAlignedClip(&rf(-32.0, self.h, self.cx * 2.0 + 32.0, self.h + 55.0), D2D1_ANTIALIAS_MODE_ALIASED);
+        if motion.size > 0.02 {
+            self.prompt(effect, ms, motion);
         }
+        self.receiver(ms, motion);
+        self.rt.PopAxisAlignedClip();
     }
 
-    unsafe fn orbit(&self, t: f32, k: f32) {
-        use std::f32::consts::{PI, TAU};
-        let c = self.at(0.0, 24.0 * k);
-        let (dark, mid, pale) = self.palette(-1.0);
-        let (_, bright, tip) = self.palette(1.0);
-        let point = |a: f32, r: f32| {
-            let (sn, cs) = a.sin_cos();
-            pt(c.x + 39.0 * r * cs * k, c.y + (8.5 * sn - 9.0 * cs) * r * k)
-        };
-        let ring = |start: f32| {
-            for i in 0..36 {
-                let a = start + PI * i as f32 / 36.0;
-                let color = self.palette(a.cos()).1;
-                for (radius, d, rgb, alpha) in [(1.0, 4.4, color, 0.18), (1.0, 1.35, color, 0.88), (1.15, 0.6, tip, 0.76)] {
-                    self.line(point(a, radius), point(a + PI / 36.0, radius), k * d, rgb, alpha * k);
-                }
-            }
-            for i in 0..3 {
-                let a = (t * 1.32 + i as f32 / 3.0).fract() * TAU;
-                if a < start || a >= start + PI { continue; }
-                let p = point(a, 1.0);
-                self.glow(p, 7.0, 7.0, tip, k);
-                self.dot(p, 1.7 * k, 0xffffff, k);
-            }
-        };
-        self.glow(c, 46.0, 23.0, dark, 0.75 * k);
-        ring(PI);
-        let r = 13.5 * k;
-        self.dot(c, r + 0.65 * k, pale, k);
-        if let Some(gradient) = degrade(self.rt, pt(c.x - r * 0.55, c.y - r), pt(c.x + r * 0.35, c.y + r), &[
-            (0.0, agent_color(0xffffff, k)), (0.25, agent_color(bright, k)), (0.5, agent_color(mid, k)),
-            (0.74, agent_color(dark, k)), (1.0, agent_color(0x140e32, k)),
-        ]) {
-            self.rt.FillEllipse(&ell(c, r, r), &gradient);
-        }
-        ring(0.0);
-        for (i, (x, y)) in [(-35.0, 11.0), (28.0, 38.0), (54.0, 18.0), (-52.0, 22.0)].into_iter().enumerate() {
-            self.star(self.at(x, y), (2.5 + 1.4 * (t * 12.0 + i as f32).cos()) * k, 0.2, tip, k);
-        }
-    }
-
-    unsafe fn butterfly(&self, t: f32, k: f32) {
-        let beat = (t * 23.0).sin();
-        let c = self.at(11.0 * (t * std::f32::consts::TAU).sin(), (24.0 - 2.6 * beat) * k);
-        for side in [-1.0, 1.0] {
-            let (dark, mid, light) = self.palette(side);
-            let span = (0.73 + 0.27 * beat) * k;
-            let p = |x: f32, y: f32| pt(c.x + side * span * x, c.y + k * (y + x * 0.075 * beat));
-            self.glow(p(12.0, 0.0), 28.0, 21.0, dark, 0.48 * k);
-            for (wing, dx, dy) in [(0.0, 19.0, 14.0), (1.0, 29.0, -17.0)] {
-                let leaf = |f: f32, width: f32| {
-                    let a = (std::f32::consts::PI * f).sin().max(0.0).sqrt() * width;
-                    p(dx * f + 3.0 * a, dy * f + (8.0 - wing) * a)
-                };
-                let points: [Ponto; 32] = std::array::from_fn(|i| {
-                    if i <= 16 { leaf(i as f32 / 16.0, 1.0) } else { leaf((32 - i) as f32 / 16.0, -1.0) }
-                });
-                self.br.SetColor(&agent_color(dark, k));
-                poligono(self.rt, self.br, &points);
-                for i in 0..32 {
-                    self.line(points[i], points[(i + 1) % 32], 1.15 * k, light, k);
-                }
-                for j in [-0.57, 0.0, 0.57] {
-                    let spot = leaf(0.73, j);
-                    self.line(c, spot, 2.5 * k, mid, k);
-                    self.line(c, spot, 0.72 * k, light, k);
-                    self.dot(spot, 1.55 * k, light, k);
-                }
-            }
-            self.line(p(0.0, -4.0), p(4.5, -10.0), 0.8 * k, light, k);
-            self.dot(p(4.5, -10.0), k, light, k);
-            for i in 0..5 {
-                let f = (t * 1.35 + i as f32 / 5.0).fract();
-                let power = k * (std::f32::consts::PI * f).sin();
-                self.star(self.at(side * (28.0 + 28.0 * f), 39.0 - 29.0 * f + 3.0 * (i as f32 * 4.0).sin()), 3.1 * power, f, light, power);
-            }
-        }
-        self.line(pt(c.x, c.y - 5.0 * k), pt(c.x, c.y + 8.0 * k), 2.2 * k, 0xfff6ed, k);
-        self.dot(pt(c.x, c.y - 5.0 * k), 1.85 * k, 0xffffff, k);
-    }
-
-    unsafe fn waveform(&self, t: f32, k: f32) {
-        let w = (self.cx - 8.0).min(77.0);
-        for i in -16..=16 {
-            let x = i as f32 / 16.0;
-            let (dark, mid, light) = self.palette(x);
-            let crest = (1.0 - ((x.abs() - 1.16 * t + 0.12) * 3.4).abs()).max(0.0);
-            let a = (0.5 + 0.5 * (x * 14.0 - t * 17.0).sin()) * (1.0 - x * x);
-            let height = 1.1 + k * (10.0 * a + 7.5 * crest);
-            let y = 21.0 + 2.0 * (x * 4.0 + t * 9.0).sin();
-            let p = |dy: f32| self.at(w * x, y + dy);
-            let opacity = k * agent_ease((t * 6.0 - x.abs()) * 2.0);
-            self.line(p(-height), p(height), 8.0, dark, 0.2 * opacity);
-            self.line(p(-height), p(height), 2.55, mid, opacity);
-            self.line(p(-height), p(0.0), 1.4, light, opacity * (0.44 + 0.56 * crest));
-            self.dot(p(-height), 1.22, 0xffffff, opacity * crest);
-        }
-    }
-
-    unsafe fn constellation(&self, t: f32, k: f32) {
-        let points = [(-58.0, 25.0), (-44.0, 11.0), (-24.0, 19.0), (-13.0, 36.0), (0.0, 13.0),
-            (15.0, 29.0), (31.0, 11.0), (47.0, 31.0), (58.0, 17.0)];
-        let node = |i: usize| {
-            let (x, y) = points[i];
-            self.at(x, y + 2.8 * (t * 6.0 + i as f32).sin())
-        };
-        for (i, (a, b)) in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7), (7, 8), (2, 4), (3, 5), (5, 7)].into_iter().enumerate() {
-            let u = agent_ease((t * 16.0 - i as f32) / 1.6);
-            if u <= 0.0 { continue; }
-            let p = node(a);
-            let q = node(b);
-            let end = pt(p.x + (q.x - p.x) * u, p.y + (q.y - p.y) * u);
-            let (_, mid, light) = self.palette(p.x - self.cx);
-            self.line(p, end, 3.2, mid, k * 0.32);
-            self.line(p, end, 0.83, light, k * 0.94);
-            self.dot(end, 1.9, 0xffffff, k);
-        }
-        for (i, &(x, _)) in points.iter().enumerate() {
-            let p = node(i);
-            let (_, mid, light) = self.palette(x);
-            let a = k * agent_ease((t * 16.0 - i as f32 + 0.6) / 1.6);
-            let r = (3.9 + 1.6 * (t * 17.0 - i as f32).sin()) * a;
-            self.glow(p, 11.0, 11.0, mid, a);
-            self.star(p, r * 1.32, t * 0.55, light, a);
-            self.star(p, r * 0.76, t * 0.55, 0xffffff, a);
-        }
-    }
-
-    unsafe fn meteors(&self, t: f32) {
-        let span = self.cx.min(82.0);
-        for i in 0..11 {
-            let f = (t - (i * 7 % 11) as f32 * 0.062) / 0.38;
-            if !(0.0..1.0).contains(&f) { continue; }
-            let x = (i as f32 / 5.0 - 1.0) * (span - 21.0);
-            let (dark, bright, light) = self.palette(x);
-            let path = |u: f32| self.at(x + 25.0 - 51.0 * u, 2.0 + (28.0 + (i * 11 % 16) as f32) * u);
-            let k = agent_ease(f / 0.2) * agent_ease((1.0 - f) / 0.36);
-            for j in 0..14 {
-                let tail = f - j as f32 * 0.036;
-                if tail <= 0.0 { break; }
-                let a = path(tail);
-                let b = path((tail - 0.036).max(0.0));
-                let d = 1.0 - j as f32 / 14.0;
-                self.line(a, b, 4.4 * d, dark, 0.32 * k * d);
-                self.line(a, b, 1.75 * d, bright, k * d);
-                self.line(a, b, 0.82 * d, light, k * d);
-            }
-            let c = path(f);
-            self.glow(c, 8.0, 8.0, bright, k);
-            self.star(c, if i % 3 == 0 { 5.5 } else { 3.2 } * k, 0.23, 0xffffff, k);
-        }
-    }
-
-    unsafe fn bloom(&self, t: f32, k: f32) {
-        use std::f32::consts::{PI, TAU};
-        let c = self.at(0.0, 23.0 * k);
-        for layer in 0..2 {
-            let inner = layer == 1;
-            for i in 0..8 {
-                let a = TAU * (i as f32 + 0.5 * layer as f32) / 8.0 + t * if inner { -1.85 } else { 1.65 };
-                let (sn, cs) = a.sin_cos();
-                let (dark, mid, light) = self.palette(cs);
-                let open = k * agent_ease((t - 0.15 * layer as f32 - i as f32 * 0.013) / 0.32);
-                if open < 0.01 { continue; }
-                let petal = |u: f32, sign: f32| {
-                    let along = open * u * if inner { 12.5 } else { 20.0 };
-                    let across = open * (PI * u).sin() * sign * if inner { 2.9 } else { 4.9 };
-                    pt(c.x + along * cs - across * sn, c.y + along * sn + across * cs)
-                };
-                let petal_points: [Ponto; 16] = std::array::from_fn(|j| {
-                    if j <= 8 { petal(j as f32 / 8.0, 1.0) } else { petal((16 - j) as f32 / 8.0, -1.0) }
-                });
-                self.br.SetColor(&agent_color(if inner { mid } else { dark }, 0.82 * open));
-                poligono(self.rt, self.br, &petal_points);
-                for j in 0..16 {
-                    self.line(petal_points[j], petal_points[(j + 1) % 16], 0.88, if inner { 0xffffff } else { light }, open);
-                }
-                self.line(c, petal(0.84, 0.0), 1.2, light, open);
-            }
-        }
-        self.glow(c, 14.0, 14.0, 0xfff7cb, k);
-        self.star(c, 7.0 * k, -t, 0xffffff, k);
-        for side in [-1.0, 1.0] {
-            let (_, mid, light) = self.palette(side);
-            for i in 0..5 {
-                let u = (t * 1.3 + i as f32 * 0.2).fract();
-                let x = 24.0 + 32.0 * u;
-                let y = 25.0 + (u * TAU + i as f32 * 1.7).cos() * 10.0;
-                let p = self.at(side * x, y);
-                let power = (PI * u).sin() * k;
-                self.dot(p, 2.4 * power, mid, power);
-                self.star(p, 3.7 * power, u, light, power);
-            }
-        }
-    }
-
-    unsafe fn fireworks(&self, t: f32) {
-        use std::f32::consts::TAU;
-        for (side, delay, size) in [(-1.0, 0.0, 15.5), (1.0, 0.14, 16.0), (0.0, 0.27, 20.0)] {
-            let u = (t - delay) / 0.73;
-            if !(0.0..1.0).contains(&u) { continue; }
-            let (dark, mid, light) = self.palette(side);
-            let x = side * self.cx.min(78.0) * 0.52;
-            let launch = |p: f32| self.at(x * p, 1.0 + 21.0 * p * p);
-            if u < 0.28 {
-                let f = u / 0.28;
-                let p = launch(f);
-                self.line(launch((f - 0.44).max(0.0)), p, 1.5, light, f);
-                self.glow(p, 8.0, 8.0, mid, f);
-                self.dot(p, 2.2, 0xffffff, f);
-                continue;
-            }
-            let f = (u - 0.28) / 0.72;
-            let c = launch(1.0);
-            self.glow(c, size * 1.4, size * 1.4, dark, (1.0 - f).powi(2));
-            self.star(c, 10.0 * (1.0 - f).powi(3), f, 0xffffff, 1.0 - f);
-            for i in 0..18 {
-                let (sn, cs) = (TAU * i as f32 / 18.0 + delay).sin_cos();
-                let ray = |a: f32| {
-                    let distance = size * (1.0 - (1.0 - a).powi(3)) * if i % 2 == 0 { 1.0 } else { 0.68 };
-                    pt(c.x + cs * distance, c.y + sn * distance + 8.5 * a * a)
-                };
-                let end = ray(f);
-                let alpha = agent_ease((1.0 - f) / 0.62);
-                self.line(ray((f - 0.18).max(0.0)), end, 1.3, mid, alpha);
-                self.dot(end, 1.1, if i % 3 == 0 { 0xffffff } else { light }, alpha);
-            }
-        }
-    }
-
-    unsafe fn ripple(&self, t: f32) {
-        let (_, mid, light) = self.palette(1.0);
-        let (dark, other, _) = self.palette(-1.0);
-        let drop = |y: f32, r: f32| {
-            let p = self.at(0.0, y);
-            self.glow(p, 2.5 * r, 2.5 * r, mid, 0.78);
-            self.dot(p, r, other, 1.0);
-            self.dot(pt(p.x + 0.18 * r, p.y + 0.18 * r), 0.75 * r, mid, 1.0);
-            self.dot(pt(p.x - 0.28 * r, p.y - 0.33 * r), 0.28 * r, 0xffffff, 1.0);
-        };
-        if t < 0.32 {
-            let f = t / 0.32;
-            drop(3.0 + 27.0 * f.powi(2), 5.6 * agent_ease(f * 2.0));
-            return;
-        }
-        let f = (t - 0.32) / 0.68;
-        let c = self.at(0.0, 30.0);
-        self.glow(c, 56.0, 13.0, dark, 0.74 * (1.0 - f));
-        for i in 0..3 {
-            let u = (f - 0.16 * i as f32) / (1.0 - 0.16 * i as f32);
-            if u <= 0.0 { continue; }
-            let r = 3.0 + (self.cx.min(67.0) - 3.0) * (1.0 - (1.0 - u).powi(2));
-            for (d, color, power) in [(4.0, dark, 0.38), (1.6, if i == 1 { other } else { mid }, 1.0), (0.7, light, 0.94)] {
-                self.br.SetColor(&agent_color(color, (1.0 - u) * power));
-                self.rt.DrawEllipse(&ell(c, r, r * 0.21), self.br, d, None);
-            }
-        }
-        let jump = (f / 0.7).min(1.0);
-        drop(30.0 - 78.0 * jump * (1.0 - jump), 4.3 * (1.0 - jump));
-        for side in [-1.0, 1.0] {
-            for i in 0..5 {
-                let u = (f * 1.55 - i as f32 * 0.055).clamp(0.0, 1.0);
-                let p = self.at(side * u * (16.0 + 7.0 * i as f32), 30.0 - (90.0 - 12.0 * i as f32) * u * (1.0 - u));
-                self.dot(p, 1.7 * (1.0 - u), self.palette(side).2, 1.0 - u);
-            }
-        }
-    }
-
-    unsafe fn aurora(&self, ms: f32) {
-        let (rt, br, w, h) = (self.rt, self.br, self.cx * 2.0, self.h);
-        let (left, right) = (self.left, self.right);
-        let radius = s().rb.x.clamp(0.0, h * 0.5);
-        let inset = if notch() { s().rt.x.max(0.0) } else { 0.0 };
-        let head = ((ms - 70.0) / 690.0).clamp(0.0, 1.0);
-        let gather = agent_ease((ms - 600.0) / 540.0);
-        let pulse = agent_ease((ms - 630.0) / 160.0) * (1.0 - agent_ease((ms - 805.0) / 450.0));
-        let lift = agent_ease((ms - 1110.0) / 400.0);
-        let center = pt(w * 0.5, h + 16.0 - 14.0 * lift);
+    unsafe fn receiver(&self, ms: f32, m: ReceiptMotion) {
+        let k = m.appear * (1.0 - m.retract);
+        let impact = agent_ease((ms - 1110.0) / 135.0) - agent_ease((ms - 1245.0) / 260.0);
+        let y = -9.0 + 19.5 * k + 2.2 * impact;
+        let x = m.input.x * 0.16;
+        let p = |dx, dy| self.at(x + dx, y + dy);
+        let c = p(0.0, 0.0);
+        let blink = agent_ease((ms - 1060.0) / 75.0) - agent_ease((ms - 1135.0) / 60.0);
+        let gaze = m.input.x * 0.032;
         for side in [-1.0, 1.0] {
             let (deep, bright, tip) = self.palette(side);
-            let path = |t, strand| command_ribbon(w, h, inset, radius, side, t, strand, ms * 0.006);
-            let power = agent_ease(head / 0.18) * (1.0 - gather);
-            if power > 0.0 {
-                let point = path(head, 0.0);
-                self.glow(point, 19.0, 12.0, bright, 0.76 * power);
-                for strand in [-1.0f32, 1.0, 0.0] {
-                    let end = head - 0.065 * strand.abs() * (1.0 - head);
-                    let start = (end - 0.80).max(gather);
-                    if end <= start { continue; }
-                    let mut prev = path(start, strand);
-                    for j in 1..=36 {
-                        let f = j as f32 / 36.0;
-                        let p = path(start + (end - start) * f, strand);
-                        let k = power * agent_ease(f * 1.3);
-                        if strand == 0.0 {
-                            self.line(prev, p, 8.0, deep, 0.13 * k);
-                            self.line(prev, p, 3.5, bright, 0.42 * k);
-                            self.line(prev, p, 1.45, tip, k);
-                        } else {
-                            self.line(prev, p, 1.1, if strand < 0.0 { bright } else { tip }, k * 0.76);
-                        }
-                        prev = p;
-                    }
-                }
-                command_star(rt, br, point, 4.3 * power, side * 0.25, agent_color(0xffffff, power));
-            }
-            if pulse > 0.0 {
-                self.glow(pt(center.x + side * 7.0, center.y), 32.0, 15.0, deep, 0.78 * pulse);
-                self.glow(pt(center.x + side * 9.0, center.y), 45.0, 2.4, bright, pulse);
-            }
-            for i in 0..8 {
-                let delay = (i * 5 % 8) as f32 * 30.0;
-                let t = (ms - 709.0 - delay) / 610.0;
-                if !(0.0..1.0).contains(&t) { continue; }
-                let spread = 1.0 - (1.0 - t).powi(3);
-                let x = (13.0 + (i * 17 % 41) as f32) * spread;
-                let y = ((i * 11 % 27) as f32 - 10.0) * spread + 5.0 * t * t;
-                let p = pt(w * 0.5 + side * x, h + 16.0 + y);
-                let k = agent_ease(t / 0.23) * (1.0 - agent_ease((t - 0.24) / 0.76));
-                if i % 3 == 0 {
-                    command_star(rt, br, p, 3.4 * k, side * (t - 0.5), agent_color(tip, k));
-                } else {
-                    br.SetColor(&agent_color(if i % 2 == 0 { bright } else { 0xffffff }, k));
-                    rt.FillEllipse(&ell(p, k, k), br);
+            let reach = 16.0 + 34.0 * impact;
+            self.glow(p(side * 9.0, 0.0), reach, 12.0, deep, (0.44 + 0.46 * impact) * k);
+            self.line(p(side * 8.0, -8.0), p(side * 8.0, -16.0), 2.0, bright, k);
+            self.panel(p(side * 15.2, 0.0), 4.5, 8.2, 2.25, deep, k);
+            self.panel(p(side * 15.8, -0.4), 2.3, 5.5, 1.1, tip, k);
+            let hand = p(side * (12.5 + 5.5 * (1.0 - m.send)), 7.5 + 5.0 * (1.0 - m.send));
+            self.line(p(12.0 * side, 4.0), hand, 2.0, bright, k);
+            self.panel(hand, 6.7, 4.5, 2.2, bright, k);
+            self.panel(pt(hand.x, hand.y - 0.8), 5.9, 2.1, 1.0, tip, k);
+            if impact > 0.0 {
+                let burst = agent_ease((ms - 1110.0) / 395.0);
+                for dy in [-1.0, 0.0, 1.0] {
+                    let d = 22.0 + 14.0 * burst;
+                    let length = 6.0 * impact;
+                    self.line(p(side * d, dy * 6.0), p(side * (d + length), dy * 8.0), 1.75, tip, impact);
                 }
             }
         }
-        let size = agent_ease((ms - 615.0) / 190.0) * (1.0 - lift);
-        if size > 0.0 {
-            let angle = -0.72 + 0.72 * agent_ease((ms - 615.0) / 450.0) + lift * 1.57;
-            let r = (8.0 + 5.0 * pulse) * size;
-            let accent = if left && right { 0xffc2fa } else { self.palette(1.0).1 };
-            self.glow(center, 1.9 * r, 1.3 * r, accent, 0.9 * size);
-            command_star(rt, br, center, r, angle, agent_color(accent, size));
-            command_star(rt, br, center, r * 0.81, angle, agent_color(0xffffff, size));
+        self.rim(c, 28.0 + 2.0 * impact, 16.0 - impact, 7.3, k);
+        for side in [-1.0, 1.0] {
+            let (_, bright, tip) = self.palette(side);
+            let eye = p(side * 5.0 + gaze, 0.9 - m.send);
+            self.glow(eye, 6.0, 6.0, bright, 0.6 * k);
+            self.panel(eye, 3.6, 5.8 - 4.6 * blink, 1.8, tip, k * (1.0 - m.read));
+        }
+        if m.read > 0.0 {
+            for i in -1..=1 {
+                let wave = ((ms - 1270.0) * 0.017 - i as f32 * 1.4).sin();
+                let q = p(i as f32 * 6.2, -1.6 * wave);
+                self.dot(q, 1.9 + 0.32 * wave, self.palette(i as f32).2, k * m.read);
+            }
+        }
+    }
+
+    unsafe fn prompt(&self, effect: CommandEffect, ms: f32, m: ReceiptMotion) {
+        use CommandEffect::*;
+        let k = m.size;
+        let c = self.at(m.input.x, m.input.y);
+        let p = |x: f32, y: f32| pt(c.x + k * x, c.y + k * y);
+        let (deep, primary, ink) = self.palette(-1.0);
+        let (_, accent, pale) = self.palette(1.0);
+        let press = agent_ease((ms - 695.0) / 115.0) - agent_ease((ms - 830.0) / 120.0);
+        let typing = ((ms - 250.0) / 550.0).clamp(0.0, 1.0);
+        let panel = |x, y, w, h, r, rgb| self.panel(p(x, y), w * k, h * k, r * k, rgb, k);
+        let rim = |x, y, w, h, r| self.rim(p(x, y), w * k, h * k, r * k, k);
+        let line = |x, y, xx, yy, d, rgb| self.line(p(x, y), p(xx, yy), d * k, rgb, k);
+        let dot = |x, y, r, rgb| self.dot(p(x, y), r * k, rgb, k);
+        let chevron = |x: f32, y: f32, d: f32, color| {
+            for side in [-1.0, 1.0] {
+                line(x, y + 3.5 * side, x + 4.0 * d, y, 1.8, color);
+            }
+        };
+        let lines = |x: f32, y: f32, w: f32| {
+            for (i, width) in [1.0, 0.68].into_iter().enumerate() {
+                let yy = y + i as f32 * 5.0;
+                let amount = agent_ease(typing * 2.0 - i as f32);
+                if amount > 0.0 {
+                    line(x, yy, x + width * w * amount, yy, 2.1, if i == 0 { 0xffffff } else { pale });
+                }
+            }
+        };
+        let send = |x, y: f32| {
+            let r = 7.0 - 1.4 * press;
+            dot(x, y, r, if press > 0.5 { 0xffffff } else { accent });
+            let h = r * 0.42;
+            line(x, y + h, x, y - h, 1.6, 0x091127);
+            for side in [-1.0, 1.0] {
+                line(x, y - h, x + side * h, y, 1.6, 0x091127);
+            }
+        };
+        self.glow(c, 37.0 * k, 17.0 * k, deep, 0.62 * k);
+        match effect {
+            Terminal => {
+                rim(0.0, 0.0, 54.0, 23.0, 5.5);
+                for (i, rgb) in [0xff847a, 0xffcf72, 0x6ceabc].into_iter().enumerate() {
+                    dot(-21.0 + i as f32 * 4.6, -6.7, 1.35, rgb);
+                }
+                line(-26.0, -3.0, 26.0, -3.0, 0.8, 0x4b5165);
+                chevron(-21.0, 3.7, 1.0, ink);
+                let mut x = -12.0;
+                for (i, length) in [9.0, 7.0, 5.0].into_iter().enumerate() {
+                    let a = agent_ease(typing * 3.0 - i as f32);
+                    if a > 0.0 {
+                        line(x, 4.0, x + a * length, 4.0, 2.6, if i == 1 { pale } else { primary });
+                        x += (length + 4.0) * a;
+                    }
+                }
+                panel(x, 4.0, 1.7, 7.0, 0.6, 0xffffff);
+            }
+            Message => {
+                let tail = [p(-15.0, 6.0), p(-17.0, 14.0), p(-7.0, 8.0)];
+                self.br.SetColor(&agent_color(primary, k));
+                poligono(self.rt, self.br, &tail);
+                rim(0.0, 0.0, 43.0, 20.0, 9.0);
+                for i in -1..=1 {
+                    let wave = (ms * 0.013 - i as f32 * 1.4).sin();
+                    dot(i as f32 * 8.0, -1.6 * wave, 2.2 + 0.38 * wave, if i == 0 { 0xffffff } else { self.palette(i as f32).2 });
+                }
+                for i in 0..2 {
+                    let x = 27.0 + i as f32 * 6.0 + 3.0 * typing;
+                    chevron(x, -3.0 - 3.5 * typing, 1.0, pale);
+                }
+            }
+            Keyboard => {
+                rim(0.0, 0.0, 64.0, 23.0, 5.0);
+                for row in 0..3 {
+                    for col in 0..7 {
+                        if row == 2 && (1..6).contains(&col) { continue; }
+                        let hit = row * 7 + col == (typing * 14.0) as i32 && typing < 1.0;
+                        let wide = row == 2 && col == 6;
+                        let x = if wide { -5.0 } else { -26.0 + col as f32 * 5.6 };
+                        panel(x, row as f32 * 5.8 - 5.8 + if hit { 1.1 } else { 0.0 }, if wide { 31.5 } else { 4.1 },
+                            3.7, 0.8, if hit { 0xffffff } else if wide { primary } else { 0x949fbf });
+                    }
+                }
+                let y = 2.0 * press;
+                panel(21.5, 0.0, 14.8, 15.5, 3.0, deep);
+                panel(21.5, y - 1.2, 14.8, 13.0, 3.0, if press > 0.5 { 0xffffff } else { pale });
+                line(25.0, y - 4.0, 25.0, y + 0.5, 1.6, 0x141932);
+                line(25.0, y + 0.5, 18.0, y + 0.5, 1.6, 0x141932);
+                chevron(21.0, y + 0.5, -1.0, 0x141932);
+            }
+            Queue => {
+                for i in (0..3).rev() {
+                    let f = i as f32;
+                    let offset = (1.0 - m.send) * f;
+                    let x = 17.0 * offset;
+                    let y = 3.0 * offset;
+                    rim(x, y, 31.0, 17.0, 4.0);
+                    dot(x - 10.0, y, 2.1, if i == 0 { primary } else { pale });
+                    lines(x - 5.0, y - 2.5, 15.0);
+                }
+            }
+            Clipboard => {
+                rim(0.0, 1.0, 23.0, 25.0, 4.0);
+                panel(0.0, -11.0, 12.0, 5.5, 2.0, ink);
+                lines(-7.0, -4.0, 14.0);
+                line(-7.0, 6.0, -1.0, 6.0, 1.8, primary);
+                let x = -24.0 - 22.0 * typing;
+                panel(x, 1.0, 31.0, 14.0, 4.0, 0x111a32);
+                chevron(x - 11.0, 1.0, 1.0, ink);
+                line(x - 3.0, 1.0, x + 7.0, 1.0, 2.2, pale);
+                panel(x + 10.0, 1.0, 1.6, 6.0, 0.6, 0xffffff);
+            }
+            Scanner => {
+                rim(0.0, 0.0, 41.0, 23.0, 4.0);
+                for (i, width) in [23.0, 13.0, 27.0].into_iter().enumerate() {
+                    let y = i as f32 * 6.2 - 6.2;
+                    line(-14.0, y, width - 14.0, y, 2.1, if typing * 3.0 > i as f32 { ink } else { 0x636d8f });
+                }
+                for side in [-1.0, 1.0] {
+                    for dy in [-1.0, 1.0] {
+                        line(25.0 * side, 13.0 * dy, 25.0 * side, 8.0 * dy, 1.7, accent);
+                        line(25.0 * side, 13.0 * dy, 20.0 * side, 13.0 * dy, 1.7, accent);
+                    }
+                }
+                let scan = -9.0 + 18.0 * typing;
+                self.glow(p(0.0, scan), 31.0 * k, 7.0 * k, primary, k);
+                line(-24.0, scan, 24.0, scan, 1.5, 0xffffff);
+            }
+            Code => {
+                let gap = 9.0 + 10.0 * (1.0 - typing);
+                for side in [-1.0, 1.0] {
+                    let color = self.palette(side).2;
+                    for dy in [-1.0, 1.0] {
+                        line(side * gap, dy * 7.0, side * (gap + 7.0), 0.0, 2.7, color);
+                    }
+                    let x = side * (gap + 15.0);
+                    line(x, -10.0, x, 10.0, 1.5, primary);
+                    for dy in [-1.0, 1.0] {
+                        line(x, dy * 10.0, x - 4.0 * side, dy * 10.0, 1.5, primary);
+                    }
+                }
+                line(-3.0, 8.0, 3.0, -8.0, 2.7, 0xffffff);
+            }
+            Submit => {
+                rim(0.0, 0.0, 69.0, 21.0, 10.5);
+                lines(-25.0, -2.5, 29.0);
+                send(24.0, 0.0);
+                let f = agent_ease((ms - 370.0) / 410.0);
+                let x = 42.0 - 17.0 * f;
+                let y = 6.0 - 5.0 * f;
+                let cursor = [p(x, y), p(x + 2.5, y + 11.5), p(x + 5.2, y + 8.2), p(x + 8.1, y + 12.6),
+                    p(x + 10.5, y + 11.0), p(x + 7.4, y + 6.8), p(x + 11.4, y + 6.2)];
+                self.br.SetColor(&agent_color(0xffffff, k));
+                poligono(self.rt, self.br, &cursor);
+                for (a, b) in cursor.iter().zip(cursor.iter().cycle().skip(1)) {
+                    self.line(*a, *b, 0.9 * k, 0x101329, k);
+                }
+            }
+            Stream => {
+                for side in [-1.0, 1.0] {
+                    let (_, bright, tip) = self.palette(side);
+                    let x = side * 47.0;
+                    rim(x, 0.0, 22.0, 17.0, 4.0);
+                    chevron(x - 6.0, 0.0, 1.0, tip);
+                    line(x, 3.0, x + 5.0, 3.0, 1.8, 0xffffff);
+                    line(x - side * 11.0, 0.0, side * 9.0, 0.0, 1.0, bright);
+                    for i in 0..3 {
+                        let f = (ms * 0.0026 + i as f32 / 3.0).fract();
+                        let d = (35.0 - 26.0 * f) * side;
+                        panel(d, 0.0, 4.7, 3.7, 1.0, tip);
+                    }
+                    for i in -1..=1 {
+                        line(8.0 * side, i as f32 * 4.0, 11.0 * side, i as f32 * 4.0, 1.5, pale);
+                        line(i as f32 * 4.0, 8.0 * side, i as f32 * 4.0, 11.0 * side, 1.5, pale);
+                    }
+                }
+                rim(0.0, 0.0, 17.0, 17.0, 3.0);
+                panel(0.0, 0.0, 9.0, 9.0, 2.0, accent);
+                dot(0.0, 0.0, 2.8 * typing, 0xffffff);
+            }
         }
     }
 }
@@ -948,7 +843,7 @@ impl AgentStage {
                 self.arrivals.frame(now)
             };
             let show = frames.iter().flatten().fold(1.0f32, |k, &ms| {
-                k.min(1.0 - agent_ease(ms / 150.0) + agent_ease((ms - 1490.0) / 160.0))
+                k.min(1.0 - agent_ease(ms / 150.0) + agent_ease((ms - (ARRIVAL_MS as f32 - 160.0)) / 160.0))
             });
             let elapsed = if photo { now } else if show < 1.0 {
                 self.clock.last = Some(now);
@@ -977,7 +872,7 @@ impl AgentStage {
             }
             if let Some(ms) = frames.into_iter().flatten().reduce(f32::min) {
                 let [left, right] = frames.map(|frame| frame == Some(ms));
-                let effect = if photo { CommandEffect::preview() } else { self.arrivals.deck.current.unwrap_or(CommandEffect::Aurora) };
+                let effect = if photo { CommandEffect::preview() } else { self.arrivals.deck.current.unwrap_or(CommandEffect::Terminal) };
                 let ink = CommandInk { rt: &rt, br: &br, style: redondo(), cx: width * 0.5, h: height, left, right };
                 ink.draw(effect, ms);
             }
@@ -1195,7 +1090,7 @@ mod agent_stage_tests {
         assert_eq!(arrivals.frame(550.0), [Some(150.0); 2]);
         arrivals.observe([9000, 9500], [9000, 11000], 11010, 1010.0);
         assert_eq!(arrivals.frame(1010.0), [Some(610.0), Some(0.0)]);
-        assert_eq!(arrivals.frame(400.0 + ARRIVAL_MS), [None, Some(1040.0)]);
+        assert_eq!(arrivals.frame(400.0 + ARRIVAL_MS), [None, Some(ARRIVAL_MS as f32 - 610.0)]);
         assert_eq!(arrivals.frame(1010.0 + ARRIVAL_MS), [None; 2]);
     }
 
@@ -1210,23 +1105,25 @@ mod agent_stage_tests {
     }
 
     #[test]
-    fn ribbons_follow_the_lower_corners_and_meet_at_one_star() {
-        for (w, h, inset, radius) in [(112.0, 22.0, 0.0, 11.0), (150.0, 22.0, 0.0, 11.0), (208.0, 28.0, 6.0, 9.0), (184.0, 24.0, 0.0, 6.0)] {
-            for side in [-1.0, 1.0] {
-                for strand in [-1.0, 0.0, 1.0] {
-                    let mut last = w;
-                    for i in 0..=100 {
-                        let p = command_ribbon(w, h, inset, radius, side, i as f32 / 100.0, strand, i as f32 * 0.07);
-                        let distance = (p.x - w * 0.5) * side;
-                        assert!((0.0..=last).contains(&distance));
-                        assert!((h - radius..=h + 26.0).contains(&p.y));
-                        if distance <= w * 0.5 - inset - radius { assert!(p.y > h); }
-                        last = distance;
-                    }
-                    let end = command_ribbon(w, h, inset, radius, side, 1.0, strand, 0.0);
-                    assert!((end.x - w * 0.5).abs() < 0.001 && (end.y - h - 16.0).abs() < 0.001);
-                }
+    fn all_commands_move_into_the_receiver_before_processing() {
+        for effect in CommandEffect::ALL {
+            let ready = ReceiptMotion::at(effect, 800.0);
+            assert_eq!(ready.size, 1.0);
+            assert_eq!(ready.read, 0.0);
+            let mut last = 1.0;
+            for ms in (890..=1310).step_by(10) {
+                let m = ReceiptMotion::at(effect, ms as f32);
+                assert!(m.size <= last);
+                assert!(m.input.x.abs() <= ready.input.x.abs());
+                assert!((10.0..=39.0).contains(&m.input.y));
+                last = m.size;
             }
+            let received = ReceiptMotion::at(effect, 1400.0);
+            assert_eq!(received.input.x, 0.0);
+            assert_eq!(received.input.y, 10.0);
+            assert_eq!(received.size, 0.0);
+            assert_eq!(received.read, 1.0);
+            assert_eq!(ReceiptMotion::at(effect, ARRIVAL_MS as f32).retract, 1.0);
         }
     }
 
