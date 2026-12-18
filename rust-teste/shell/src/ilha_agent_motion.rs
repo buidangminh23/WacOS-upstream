@@ -363,18 +363,18 @@ const ARRIVAL_MS: f64 = 2000.0;
 enum CommandEffect {
     Terminal,
     Message,
-    Keyboard,
+    Enter,
     Queue,
-    Clipboard,
-    Scanner,
+    Voice,
+    Scan,
     Code,
-    Submit,
+    Plane,
     Stream,
 }
 
 impl CommandEffect {
     const ALL: [Self; 9] = [
-        Self::Terminal, Self::Message, Self::Keyboard, Self::Queue, Self::Clipboard, Self::Scanner, Self::Code, Self::Submit, Self::Stream,
+        Self::Terminal, Self::Message, Self::Enter, Self::Queue, Self::Voice, Self::Scan, Self::Code, Self::Plane, Self::Stream,
     ];
 
     fn preview() -> Self {
@@ -442,32 +442,24 @@ impl CommandArrivals {
 }
 
 #[derive(Clone, Copy)]
-struct ReceiptMotion {
-    appear: f32,
-    send: f32,
-    read: f32,
-    retract: f32,
-    input: Ponto,
-    size: f32,
+struct IntakeMotion {
+    open: f32,
+    lift: f32,
+    pulse: f32,
+    depth: f32,
 }
 
-impl ReceiptMotion {
-    fn at(effect: CommandEffect, ms: f32) -> Self {
-        use CommandEffect::*;
-        let appear = agent_ease((ms - 90.0) / 240.0);
-        let send = agent_ease((ms - 890.0) / 420.0);
-        let read = agent_ease((ms - 1190.0) / 150.0);
-        let retract = agent_ease((ms - 1620.0) / 230.0);
-        let origin = match effect {
-            Message => -42.0,
-            Clipboard => 40.0,
-            Queue => -22.0,
-            Terminal | Code | Keyboard | Scanner | Submit | Stream => 0.0,
-        };
-        let x = origin * (1.0 - send) + (1.0 - appear) * origin * 0.55;
-        let y = 36.0 + 7.0 * (1.0 - appear) - 26.0 * send + 4.5 * (std::f32::consts::PI * send).sin() * (origin / 42.0).abs();
-        let size = appear * (1.0 - send.powi(2));
-        Self { appear, send, read, retract, input: pt(x, y), size }
+impl IntakeMotion {
+    fn at(ms: f32) -> Self {
+        let open = agent_ease((ms - 65.0) / 295.0) - agent_ease((ms - 1540.0) / 300.0);
+        let lift = agent_ease((ms - 965.0) / 380.0);
+        let pulse = agent_ease((ms - 1160.0) / 175.0) - agent_ease((ms - 1335.0) / 405.0);
+        let depth = open * (29.0 - 18.0 * lift + 2.5 * pulse);
+        Self { open, lift, pulse, depth }
+    }
+
+    fn content_scale(self, half_width: f32) -> f32 {
+        (half_width / 55.0).min(1.0) * self.open * (1.0 - self.lift)
     }
 }
 
@@ -528,250 +520,201 @@ impl CommandInk<'_> {
         self.rt.FillRoundedRectangle(&comum::rr(around(c.x, c.y, w, h), r, r), self.br);
     }
 
-    unsafe fn rim(&self, c: Ponto, w: f32, h: f32, radius: f32, alpha: f32) {
-        let (_, a, _) = self.palette(-1.0);
-        let (_, b, _) = self.palette(1.0);
-        let shape = comum::rr(around(c.x, c.y, w, h), radius, radius);
-        self.panel(c, w, h, radius, 0x0c1224, alpha);
-        if let Some(brush) = degrade(self.rt, pt(c.x - w * 0.5, c.y), pt(c.x + w * 0.5, c.y),
-            &[(0.0, agent_color(a, alpha)), (0.5, agent_color(0xfffaff, alpha)), (1.0, agent_color(b, alpha))]) {
-            self.rt.DrawRoundedRectangle(&shape, &brush, 1.25, None);
-        }
-    }
-
     unsafe fn draw(&self, effect: CommandEffect, ms: f32) {
-        let motion = ReceiptMotion::at(effect, ms);
-        if motion.appear <= 0.0 || motion.retract >= 1.0 { return; }
-        self.rt.PushAxisAlignedClip(&rf(-32.0, self.h, self.cx * 2.0 + 32.0, self.h + 55.0), D2D1_ANTIALIAS_MODE_ALIASED);
-        if motion.size > 0.02 {
-            self.prompt(effect, ms, motion);
+        let m = IntakeMotion::at(ms);
+        if m.open <= 0.0 || self.cx < 12.0 { return; }
+        let half = (self.cx - 9.0).min(65.0) * (0.52 + 0.48 * m.open - 0.32 * m.lift);
+        self.rt.PushAxisAlignedClip(&rf(0.0, self.h - 2.0, self.cx * 2.0, self.h + 49.0), D2D1_ANTIALIAS_MODE_ALIASED);
+        self.edge(half, m);
+        let size = m.content_scale(half);
+        if size > 0.01 {
+            self.prompt(effect, ms, m, size);
         }
-        self.receiver(ms, motion);
+        if m.pulse > 0.0 {
+            for i in -1..=1 {
+                let f = i as f32;
+                let wave = ((ms - 1260.0) * 0.018 - f * 1.4).sin();
+                let pos = self.at(f * half.min(7.5), m.depth * 0.4 - wave * 1.25);
+                self.dot(pos, 1.8 + 0.36 * wave, if i == 0 { 0xffffff } else { self.palette(f).2 }, m.pulse);
+            }
+        }
         self.rt.PopAxisAlignedClip();
     }
 
-    unsafe fn receiver(&self, ms: f32, m: ReceiptMotion) {
-        let k = m.appear * (1.0 - m.retract);
-        let impact = agent_ease((ms - 1110.0) / 135.0) - agent_ease((ms - 1245.0) / 260.0);
-        let y = -9.0 + 19.5 * k + 2.2 * impact;
-        let x = m.input.x * 0.16;
-        let p = |dx, dy| self.at(x + dx, y + dy);
-        let c = p(0.0, 0.0);
-        let blink = agent_ease((ms - 1060.0) / 75.0) - agent_ease((ms - 1135.0) / 60.0);
-        let gaze = m.input.x * 0.032;
-        for side in [-1.0, 1.0] {
-            let (deep, bright, tip) = self.palette(side);
-            let reach = 16.0 + 34.0 * impact;
-            self.glow(p(side * 9.0, 0.0), reach, 12.0, deep, (0.44 + 0.46 * impact) * k);
-            self.line(p(side * 8.0, -8.0), p(side * 8.0, -16.0), 2.0, bright, k);
-            self.panel(p(side * 15.2, 0.0), 4.5, 8.2, 2.25, deep, k);
-            self.panel(p(side * 15.8, -0.4), 2.3, 5.5, 1.1, tip, k);
-            let hand = p(side * (12.5 + 5.5 * (1.0 - m.send)), 7.5 + 5.0 * (1.0 - m.send));
-            self.line(p(12.0 * side, 4.0), hand, 2.0, bright, k);
-            self.panel(hand, 6.7, 4.5, 2.2, bright, k);
-            self.panel(pt(hand.x, hand.y - 0.8), 5.9, 2.1, 1.0, tip, k);
-            if impact > 0.0 {
-                let burst = agent_ease((ms - 1110.0) / 395.0);
-                for dy in [-1.0, 0.0, 1.0] {
-                    let d = 22.0 + 14.0 * burst;
-                    let length = 6.0 * impact;
-                    self.line(p(side * d, dy * 6.0), p(side * (d + length), dy * 8.0), 1.75, tip, impact);
-                }
-            }
+    unsafe fn edge(&self, half: f32, m: IntakeMotion) {
+        let Ok(path) = ui::d2d().CreatePathGeometry() else { return };
+        let Ok(sink) = path.Open() else { return };
+        let p = |x: f32, y: f32| self.at(x * half, -2.0 + y * (m.depth + 2.0));
+        let curve = |x1, y1, x2, y2, x3, y3| D2D1_BEZIER_SEGMENT {
+            point1: p(x1, y1), point2: p(x2, y2), point3: p(x3, y3),
+        };
+        sink.BeginFigure(p(-1.0, 0.0), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddBezier(&curve(-0.64, 0.0, -0.87, 1.0, -0.48, 1.0));
+        sink.AddLine(p(0.48, 1.0));
+        sink.AddBezier(&curve(0.87, 1.0, 0.64, 0.0, 1.0, 0.0));
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        if sink.Close().is_err() { return; }
+
+        let (left, a, _) = self.palette(-1.0);
+        let (right, b, _) = self.palette(1.0);
+        let k = m.open;
+        for (side, color) in [(-1.0, left), (1.0, right)] {
+            self.glow(p(side * 0.36, 0.95), half * 0.85, 14.0, color, k * (0.44 + 0.4 * m.pulse));
         }
-        self.rim(c, 28.0 + 2.0 * impact, 16.0 - impact, 7.3, k);
-        for side in [-1.0, 1.0] {
-            let (_, bright, tip) = self.palette(side);
-            let eye = p(side * 5.0 + gaze, 0.9 - m.send);
-            self.glow(eye, 6.0, 6.0, bright, 0.6 * k);
-            self.panel(eye, 3.6, 5.8 - 4.6 * blink, 1.8, tip, k * (1.0 - m.read));
+        self.br.SetColor(&agent_color(0x020307, k));
+        self.rt.FillGeometry(&path, self.br, None);
+        if let Some(tint) = degrade(self.rt, p(0.0, 0.05), p(0.0, 1.0), &[
+            (0.0, agent_color(0x000000, k)), (0.55, agent_color(left, 0.10 * k)),
+            (1.0, agent_color(right, (0.48 + 0.28 * m.pulse) * k)),
+        ]) {
+            self.rt.FillGeometry(&path, &tint, None);
         }
-        if m.read > 0.0 {
-            for i in -1..=1 {
-                let wave = ((ms - 1270.0) * 0.017 - i as f32 * 1.4).sin();
-                let q = p(i as f32 * 6.2, -1.6 * wave);
-                self.dot(q, 1.9 + 0.32 * wave, self.palette(i as f32).2, k * m.read);
-            }
+        let sweep = 0.17 + 0.66 * agent_ease((m.lift + m.pulse * 0.3).min(1.0));
+        if let Some(edge) = degrade(self.rt, p(-1.0, 0.0), p(1.0, 0.0), &[
+            (0.0, agent_color(a, 0.0)), (sweep - 0.15, agent_color(a, k)),
+            (sweep, agent_color(0xffffff, k)), (sweep + 0.15, agent_color(b, k)), (1.0, agent_color(b, 0.0)),
+        ]) {
+            self.rt.DrawGeometry(&path, &edge, 1.4 + 0.6 * m.pulse, None);
         }
     }
 
-    unsafe fn prompt(&self, effect: CommandEffect, ms: f32, m: ReceiptMotion) {
+    unsafe fn prompt(&self, effect: CommandEffect, ms: f32, m: IntakeMotion, size: f32) {
         use CommandEffect::*;
-        let k = m.size;
-        let c = self.at(m.input.x, m.input.y);
-        let p = |x: f32, y: f32| pt(c.x + k * x, c.y + k * y);
+        let c = self.at(0.0, 0.46 * m.depth - 7.0 * m.lift);
+        let p = |x: f32, y: f32| pt(c.x + size * x, c.y + size * y);
         let (deep, primary, ink) = self.palette(-1.0);
         let (_, accent, pale) = self.palette(1.0);
-        let press = agent_ease((ms - 695.0) / 115.0) - agent_ease((ms - 830.0) / 120.0);
-        let typing = ((ms - 250.0) / 550.0).clamp(0.0, 1.0);
-        let panel = |x, y, w, h, r, rgb| self.panel(p(x, y), w * k, h * k, r * k, rgb, k);
-        let rim = |x, y, w, h, r| self.rim(p(x, y), w * k, h * k, r * k, k);
-        let line = |x, y, xx, yy, d, rgb| self.line(p(x, y), p(xx, yy), d * k, rgb, k);
-        let dot = |x, y, r, rgb| self.dot(p(x, y), r * k, rgb, k);
-        let chevron = |x: f32, y: f32, d: f32, color| {
+        let alpha = m.open * (1.0 - m.lift.powi(3));
+        let t = ((ms - 275.0) / 690.0).clamp(0.0, 1.0);
+        let line = |x, y, xx, yy, d, rgb| self.line(p(x, y), p(xx, yy), d * size, rgb, alpha);
+        let dot = |x, y, r, rgb| self.dot(p(x, y), r * size, rgb, alpha);
+        let rect = |x, y, w, h, r, rgb| self.panel(p(x, y), w * size, h * size, r * size, rgb, alpha);
+        let arrow = |x: f32, y: f32, d: f32, color| {
             for side in [-1.0, 1.0] {
-                line(x, y + 3.5 * side, x + 4.0 * d, y, 1.8, color);
+                line(x, y + side * 3.8, x + d * 4.0, y, 2.0, color);
             }
         };
-        let lines = |x: f32, y: f32, w: f32| {
-            for (i, width) in [1.0, 0.68].into_iter().enumerate() {
-                let yy = y + i as f32 * 5.0;
-                let amount = agent_ease(typing * 2.0 - i as f32);
-                if amount > 0.0 {
-                    line(x, yy, x + width * w * amount, yy, 2.1, if i == 0 { 0xffffff } else { pale });
-                }
-            }
+        let polygon = |points: &[Ponto], color| {
+            self.br.SetColor(&agent_color(color, alpha));
+            poligono(self.rt, self.br, points);
         };
-        let send = |x, y: f32| {
-            let r = 7.0 - 1.4 * press;
-            dot(x, y, r, if press > 0.5 { 0xffffff } else { accent });
-            let h = r * 0.42;
-            line(x, y + h, x, y - h, 1.6, 0x091127);
-            for side in [-1.0, 1.0] {
-                line(x, y - h, x + side * h, y, 1.6, 0x091127);
-            }
-        };
-        self.glow(c, 37.0 * k, 17.0 * k, deep, 0.62 * k);
         match effect {
             Terminal => {
-                rim(0.0, 0.0, 54.0, 23.0, 5.5);
-                for (i, rgb) in [0xff847a, 0xffcf72, 0x6ceabc].into_iter().enumerate() {
-                    dot(-21.0 + i as f32 * 4.6, -6.7, 1.35, rgb);
-                }
-                line(-26.0, -3.0, 26.0, -3.0, 0.8, 0x4b5165);
-                chevron(-21.0, 3.7, 1.0, ink);
-                let mut x = -12.0;
-                for (i, length) in [9.0, 7.0, 5.0].into_iter().enumerate() {
-                    let a = agent_ease(typing * 3.0 - i as f32);
-                    if a > 0.0 {
-                        line(x, 4.0, x + a * length, 4.0, 2.6, if i == 1 { pale } else { primary });
-                        x += (length + 4.0) * a;
+                arrow(-27.0, 0.0, 1.0, ink);
+                let mut x = -17.0;
+                for (i, (w, color)) in [(13.0, primary), (7.0, 0xffffff), (10.0, pale)].into_iter().enumerate() {
+                    let amount = agent_ease(t * 3.6 - i as f32);
+                    if amount > 0.0 {
+                        rect(x + w * amount * 0.5, 0.0, w * amount, 3.7, 1.85, color);
+                        x += (w + 4.0) * amount;
                     }
                 }
-                panel(x, 4.0, 1.7, 7.0, 0.6, 0xffffff);
+                rect(x, 0.0, 2.2, 11.0, 1.0, 0xffffff);
             }
             Message => {
-                let tail = [p(-15.0, 6.0), p(-17.0, 14.0), p(-7.0, 8.0)];
-                self.br.SetColor(&agent_color(primary, k));
-                poligono(self.rt, self.br, &tail);
-                rim(0.0, 0.0, 43.0, 20.0, 9.0);
-                for i in -1..=1 {
-                    let wave = (ms * 0.013 - i as f32 * 1.4).sin();
-                    dot(i as f32 * 8.0, -1.6 * wave, 2.2 + 0.38 * wave, if i == 0 { 0xffffff } else { self.palette(i as f32).2 });
-                }
                 for i in 0..2 {
-                    let x = 27.0 + i as f32 * 6.0 + 3.0 * typing;
-                    chevron(x, -3.0 - 3.5 * typing, 1.0, pale);
-                }
-            }
-            Keyboard => {
-                rim(0.0, 0.0, 64.0, 23.0, 5.0);
-                for row in 0..3 {
-                    for col in 0..7 {
-                        if row == 2 && (1..6).contains(&col) { continue; }
-                        let hit = row * 7 + col == (typing * 14.0) as i32 && typing < 1.0;
-                        let wide = row == 2 && col == 6;
-                        let x = if wide { -5.0 } else { -26.0 + col as f32 * 5.6 };
-                        panel(x, row as f32 * 5.8 - 5.8 + if hit { 1.1 } else { 0.0 }, if wide { 31.5 } else { 4.1 },
-                            3.7, 0.8, if hit { 0xffffff } else if wide { primary } else { 0x949fbf });
+                    let front = i == 1;
+                    let slide = agent_ease(t * 2.2 - i as f32 * 0.7);
+                    let x = if front { 7.0 } else { -9.0 };
+                    let y = if front { 2.0 } else { -3.0 };
+                    let w = 21.0 * slide;
+                    rect(x, y, w, 13.0 * slide, 6.5, if front { pale } else { primary });
+                    let dir = if front { 1.0 } else { -1.0 };
+                    polygon(&[p(x + 5.0 * dir, y), p(x + 9.0 * dir, y + 8.0 * slide), p(x, y + 5.0 * slide)], if front { pale } else { primary });
+                    for j in -1..=1 {
+                        dot(x + j as f32 * 4.4 * slide, y, 1.2 * slide, 0x131125);
                     }
                 }
-                let y = 2.0 * press;
-                panel(21.5, 0.0, 14.8, 15.5, 3.0, deep);
-                panel(21.5, y - 1.2, 14.8, 13.0, 3.0, if press > 0.5 { 0xffffff } else { pale });
-                line(25.0, y - 4.0, 25.0, y + 0.5, 1.6, 0x141932);
-                line(25.0, y + 0.5, 18.0, y + 0.5, 1.6, 0x141932);
-                chevron(21.0, y + 0.5, -1.0, 0x141932);
+            }
+            Enter => {
+                let press = agent_ease((t - 0.4) * 5.0) - agent_ease((t - 0.68) * 4.0);
+                for i in 0..3 {
+                    let x = -23.0 + 9.0 * i as f32;
+                    let hit = (1.0 - (t * 6.0 - i as f32).abs()).max(0.0);
+                    rect(x, hit * 1.8, 7.2, 8.0, 2.2, if hit > 0.35 { 0xffffff } else { primary });
+                }
+                let y = -1.5 + 2.8 * press;
+                rect(14.0, 1.6, 25.0, 14.0, 4.0, accent);
+                rect(14.0, y, 25.0, 14.0, 4.0, if press > 0.5 { 0xffffff } else { pale });
+                line(20.0, y - 3.0, 20.0, y + 1.0, 1.9, 0x0c152b);
+                line(20.0, y + 1.0, 9.0, y + 1.0, 1.9, 0x0c152b);
+                arrow(13.0, y + 1.0, -1.0, 0x0c152b);
             }
             Queue => {
-                for i in (0..3).rev() {
+                for i in 0..3 {
                     let f = i as f32;
-                    let offset = (1.0 - m.send) * f;
-                    let x = 17.0 * offset;
-                    let y = 3.0 * offset;
-                    rim(x, y, 31.0, 17.0, 4.0);
-                    dot(x - 10.0, y, 2.1, if i == 0 { primary } else { pale });
-                    lines(x - 5.0, y - 2.5, 15.0);
-                }
-            }
-            Clipboard => {
-                rim(0.0, 1.0, 23.0, 25.0, 4.0);
-                panel(0.0, -11.0, 12.0, 5.5, 2.0, ink);
-                lines(-7.0, -4.0, 14.0);
-                line(-7.0, 6.0, -1.0, 6.0, 1.8, primary);
-                let x = -24.0 - 22.0 * typing;
-                panel(x, 1.0, 31.0, 14.0, 4.0, 0x111a32);
-                chevron(x - 11.0, 1.0, 1.0, ink);
-                line(x - 3.0, 1.0, x + 7.0, 1.0, 2.2, pale);
-                panel(x + 10.0, 1.0, 1.6, 6.0, 0.6, 0xffffff);
-            }
-            Scanner => {
-                rim(0.0, 0.0, 41.0, 23.0, 4.0);
-                for (i, width) in [23.0, 13.0, 27.0].into_iter().enumerate() {
-                    let y = i as f32 * 6.2 - 6.2;
-                    line(-14.0, y, width - 14.0, y, 2.1, if typing * 3.0 > i as f32 { ink } else { 0x636d8f });
-                }
-                for side in [-1.0, 1.0] {
-                    for dy in [-1.0, 1.0] {
-                        line(25.0 * side, 13.0 * dy, 25.0 * side, 8.0 * dy, 1.7, accent);
-                        line(25.0 * side, 13.0 * dy, 20.0 * side, 13.0 * dy, 1.7, accent);
+                    let arrive = agent_ease(t * 2.4 - f * 0.65);
+                    let x = (f - 1.0) * 20.0 * (1.0 - m.lift);
+                    let y = 7.0 * (1.0 - arrive);
+                    rect(x, y, 16.0 * arrive, 14.0 * arrive, 3.8, [ink, 0xffffff, pale][i]);
+                    if arrive > 0.75 {
+                        line(x - 4.0, y - 2.0, x + 4.0, y - 2.0, 1.6, 0x101223);
+                        line(x - 4.0, y + 2.0, x + 0.5, y + 2.0, 1.6, 0x101223);
                     }
                 }
-                let scan = -9.0 + 18.0 * typing;
-                self.glow(p(0.0, scan), 31.0 * k, 7.0 * k, primary, k);
-                line(-24.0, scan, 24.0, scan, 1.5, 0xffffff);
+            }
+            Voice => {
+                for i in -7..=7 {
+                    let f = i as f32;
+                    let x = 4.1 * f;
+                    let wave = (ms * 0.013 - f * 0.85).sin().abs();
+                    let envelope = (1.0 - (f * 0.11).abs()) * (1.0 - m.lift);
+                    let h = 2.5 + envelope * (3.0 + wave * 13.0);
+                    let color = if f.abs() <= 1.0 { 0xffffff } else if wave > 0.8 { self.palette(f).2 } else { self.palette(f).1 };
+                    rect(x, 0.0, 2.6, h, 1.3, color);
+                }
+            }
+            Scan => {
+                let x = -24.0 + 48.0 * agent_ease(t);
+                for (row, w) in [40.0, 29.0, 36.0].into_iter().enumerate() {
+                    let y = row as f32 * 6.0 - 6.0;
+                    rect(-20.0 + w * 0.5, y, w, 2.6, 1.3, 0x444462);
+                    let fill = (x + 20.0).clamp(0.0, w);
+                    rect(-20.0 + fill * 0.5, y, fill, 2.6, 1.3, if row == 1 { ink } else { pale });
+                }
+                self.glow(p(x, 0.0), 10.0 * size, 15.0 * size, accent, alpha);
+                line(x, -8.0, x, 8.0, 2.2, 0xffffff);
             }
             Code => {
-                let gap = 9.0 + 10.0 * (1.0 - typing);
                 for side in [-1.0, 1.0] {
-                    let color = self.palette(side).2;
+                    let gap = 9.0 + 14.0 * (1.0 - agent_ease(t * 1.4));
                     for dy in [-1.0, 1.0] {
-                        line(side * gap, dy * 7.0, side * (gap + 7.0), 0.0, 2.7, color);
-                    }
-                    let x = side * (gap + 15.0);
-                    line(x, -10.0, x, 10.0, 1.5, primary);
-                    for dy in [-1.0, 1.0] {
-                        line(x, dy * 10.0, x - 4.0 * side, dy * 10.0, 1.5, primary);
+                        line(side * gap, dy * 5.7, side * (gap + 6.2), 0.0, 2.7, self.palette(side).2);
                     }
                 }
-                line(-3.0, 8.0, 3.0, -8.0, 2.7, 0xffffff);
+                let stroke = agent_ease(t * 2.0 - 0.65);
+                line(2.7, -7.0, 2.7 - 5.4 * stroke, -7.0 + 14.0 * stroke, 2.5 * stroke, 0xffffff);
             }
-            Submit => {
-                rim(0.0, 0.0, 69.0, 21.0, 10.5);
-                lines(-25.0, -2.5, 29.0);
-                send(24.0, 0.0);
-                let f = agent_ease((ms - 370.0) / 410.0);
-                let x = 42.0 - 17.0 * f;
-                let y = 6.0 - 5.0 * f;
-                let cursor = [p(x, y), p(x + 2.5, y + 11.5), p(x + 5.2, y + 8.2), p(x + 8.1, y + 12.6),
-                    p(x + 10.5, y + 11.0), p(x + 7.4, y + 6.8), p(x + 11.4, y + 6.2)];
-                self.br.SetColor(&agent_color(0xffffff, k));
-                poligono(self.rt, self.br, &cursor);
-                for (a, b) in cursor.iter().zip(cursor.iter().cycle().skip(1)) {
-                    self.line(*a, *b, 0.9 * k, 0x101329, k);
+            Plane => {
+                let x = -17.0 + 32.0 * agent_ease(t) - 12.0 * m.lift;
+                let y = 1.5 - 2.4 * t;
+                for i in 0..7 {
+                    let f = i as f32;
+                    let tx = x - 13.0 - 4.7 * f;
+                    if tx > -35.0 {
+                        dot(tx, y + 2.5 * (f * 0.82 + t * 5.0).sin(), 1.5 - 0.14 * f, if i < 3 { ink } else { primary });
+                    }
                 }
+                polygon(&[p(x - 10.0, y - 1.0), p(x + 10.0, y - 8.0), p(x - 3.0, y + 3.0)], 0xffffff);
+                polygon(&[p(x - 3.0, y + 3.0), p(x + 10.0, y - 8.0), p(x - 2.0, y + 9.0)], primary);
+                polygon(&[p(x + 10.0, y - 8.0), p(x + 5.5, y + 8.0), p(x - 1.0, y + 4.0)], pale);
             }
             Stream => {
                 for side in [-1.0, 1.0] {
-                    let (_, bright, tip) = self.palette(side);
-                    let x = side * 47.0;
-                    rim(x, 0.0, 22.0, 17.0, 4.0);
-                    chevron(x - 6.0, 0.0, 1.0, tip);
-                    line(x, 3.0, x + 5.0, 3.0, 1.8, 0xffffff);
-                    line(x - side * 11.0, 0.0, side * 9.0, 0.0, 1.0, bright);
+                    let (_, color, tip) = self.palette(side);
                     for i in 0..3 {
-                        let f = (ms * 0.0026 + i as f32 / 3.0).fract();
-                        let d = (35.0 - 26.0 * f) * side;
-                        panel(d, 0.0, 4.7, 3.7, 1.0, tip);
-                    }
-                    for i in -1..=1 {
-                        line(8.0 * side, i as f32 * 4.0, 11.0 * side, i as f32 * 4.0, 1.5, pale);
-                        line(i as f32 * 4.0, 8.0 * side, i as f32 * 4.0, 11.0 * side, 1.5, pale);
+                        let u = (t * 1.3 + i as f32 / 3.0).fract();
+                        let x = side * (34.0 - 22.0 * u);
+                        let opacity = alpha * (std::f32::consts::PI * u).sin();
+                        for dy in [-1.0, 1.0] {
+                            self.line(p(x, dy * 3.4), p(x - side * 3.6, 0.0), 2.0 * size, if u > 0.45 { tip } else { color }, opacity);
+                        }
                     }
                 }
-                rim(0.0, 0.0, 17.0, 17.0, 3.0);
-                panel(0.0, 0.0, 9.0, 9.0, 2.0, accent);
-                dot(0.0, 0.0, 2.8 * typing, 0xffffff);
+                let beat = (t * std::f32::consts::PI * 4.0).sin();
+                self.glow(c, size * 14.0, size * 11.0, deep, alpha);
+                rect(0.0, 0.0, 10.0 + beat, 12.0 + beat, 3.0, 0xffffff);
+                rect(0.0, 0.0, 5.0, 6.0, 1.6, deep);
             }
         }
     }
@@ -1105,26 +1048,29 @@ mod agent_stage_tests {
     }
 
     #[test]
-    fn all_commands_move_into_the_receiver_before_processing() {
-        for effect in CommandEffect::ALL {
-            let ready = ReceiptMotion::at(effect, 800.0);
-            assert_eq!(ready.size, 1.0);
-            assert_eq!(ready.read, 0.0);
-            let mut last = 1.0;
-            for ms in (890..=1310).step_by(10) {
-                let m = ReceiptMotion::at(effect, ms as f32);
-                assert!(m.size <= last);
-                assert!(m.input.x.abs() <= ready.input.x.abs());
-                assert!((10.0..=39.0).contains(&m.input.y));
-                last = m.size;
+    fn command_intake_collapses_into_the_notch_and_releases_the_stage() {
+        let ready = IntakeMotion::at(800.0);
+        assert_eq!(ready.depth, 29.0);
+        assert_eq!(ready.content_scale(60.0), 1.0);
+        assert_eq!(ready.pulse, 0.0);
+        let mut last = 1.0;
+        for ms in (0..=ARRIVAL_MS as u32).step_by(5) {
+            let m = IntakeMotion::at(ms as f32);
+            assert!((0.0..=29.0).contains(&m.depth));
+            for half in [12.0, 35.0, 65.0] {
+                assert!(m.content_scale(half) * 35.0 <= half * 0.65);
             }
-            let received = ReceiptMotion::at(effect, 1400.0);
-            assert_eq!(received.input.x, 0.0);
-            assert_eq!(received.input.y, 10.0);
-            assert_eq!(received.size, 0.0);
-            assert_eq!(received.read, 1.0);
-            assert_eq!(ReceiptMotion::at(effect, ARRIVAL_MS as f32).retract, 1.0);
+            if ms >= 965 {
+                let size = m.content_scale(65.0);
+                assert!(size <= last);
+                last = size;
+            }
         }
+        let received = IntakeMotion::at(1350.0);
+        assert_eq!(received.lift, 1.0);
+        assert!(received.pulse > 0.99);
+        assert_eq!(received.content_scale(65.0), 0.0);
+        assert_eq!(IntakeMotion::at(1840.0).depth, 0.0);
     }
 
     #[test]
