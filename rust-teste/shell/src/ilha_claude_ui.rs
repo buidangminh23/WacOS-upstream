@@ -37,7 +37,11 @@ fn claude_liga() {
 /// chegou um estado novo da leitura
 fn claude_chegou() {
     let st = s();
-    st.cl = if st.claude_on { crate::ilha_claude::estado() } else { Default::default() };
+    let next = if st.claude_on { crate::ilha_claude::estado() } else { Default::default() };
+    if st.cl.pronto && next.pronto {
+        st.stage.arrivals.observe(st.cl.prompt_ms, next.prompt_ms, claude_agora_ms(), anim::now());
+    }
+    st.cl = next;
     update();
     agentes_fim_chegou();
     if st.shown && !st.running && matches!(st.mode, Mode::Claude | Mode::Media | Mode::Open) {

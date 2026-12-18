@@ -74,6 +74,7 @@ pub struct Estado {
     pub codex_ativos: usize,
     pub fim: Option<Viva>,
     pub fim_seq: u64,
+    pub prompt_ms: [i64; 2],
 }
 
 #[derive(Clone, Default, Debug, PartialEq)]
@@ -191,9 +192,29 @@ impl ActivityTrace {
     }
 }
 
+fn claude_prompt(record: &serde_json::Value) -> bool {
+    if record["type"] != "user" || record["isSidechain"] == true || record["isMeta"] == true
+        || record["isCompactSummary"] == true || record["message"]["model"] == "<synthetic>"
+        || record["cwd"].as_str().is_some_and(|p| p.to_ascii_lowercase().contains("wacos-siri"))
+    {
+        return false;
+    }
+    let text = |s: &str| {
+        let s = s.trim();
+        !s.is_empty() && !["<local-command-", "<task-notification>", "<system-reminder>", "[Request interrupted by user"]
+            .iter().any(|prefix| s.starts_with(prefix))
+    };
+    let content = &record["message"]["content"];
+    content.as_str().is_some_and(text) || content.as_array().is_some_and(|blocks| {
+        !blocks.iter().any(|b| b["type"] == "tool_result")
+            && blocks.iter().any(|b| b["type"] == "image" || (b["type"] == "text" && b["text"].as_str().is_some_and(text)))
+    })
+}
+
 #[derive(Default)]
 struct CodexSession {
     offset: u64,
+    prompt_ms: i64,
     project: String,
     started: i64,
     completed: bool,
@@ -207,6 +228,14 @@ impl CodexSession {
         let p = &record["payload"];
         let kind = p["type"].as_str().unwrap_or("");
         let activity = match (record["type"].as_str(), kind) {
+            (Some("event_msg"), "user_message") => {
+                self.prompt_ms = self.prompt_ms.max(at);
+                return;
+            }
+            (Some("event_msg"), "item_completed") if p["item"]["type"] == "UserMessage" => {
+                self.prompt_ms = self.prompt_ms.max(at);
+                return;
+            }
             (Some("event_msg"), "task_started" | "turn_started") => {
                 self.started = at;
                 self.completed = false;
@@ -265,7 +294,8 @@ impl CodexSession {
                 return;
             }
             if let Ok(meta) = serde_json::from_str::<serde_json::Value>(&first) {
-                self.child = meta["payload"]["source"].get("subagent").is_some();
+                let source = &meta["payload"]["source"];
+                self.child = source.get("subagent").is_some() || source == "subagent";
                 if self.child {
                     return;
                 }
@@ -365,6 +395,7 @@ struct Leitor {
     antes: Vec<Viva>,
     fim: Option<Viva>,
     fim_seq: u64,
+    prompt_ms: [i64; 2],
     codex: HashMap<PathBuf, CodexSession>,
     activities: HashMap<String, ActivityTrace>,
 }
@@ -641,10 +672,15 @@ impl Leitor {
         let main = !p.components().any(|c| c.as_os_str() == "subagents");
         for l in texto.lines() {
             if main && l.len() <= 512 << 10 && l.contains("\"timestamp\"") {
-                if let Some(trace) = self.activities.get_mut(sess) {
+                if self.activities.contains_key(sess) || l.contains("\"user\"") {
                     if let Ok(record) = serde_json::from_str::<serde_json::Value>(l) {
                         if let Some(at) = record["timestamp"].as_str().and_then(data_ms) {
-                            trace.claude(&record, at);
+                            if at > self.prompt_ms[0] && claude_prompt(&record) {
+                                self.prompt_ms[0] = at;
+                            }
+                            if let Some(trace) = self.activities.get_mut(sess) {
+                                trace.claude(&record, at);
+                            }
                         }
                     }
                 }
@@ -724,6 +760,7 @@ impl Leitor {
                 vistos.push(p.clone());
                 let ent = self.codex.entry(p.clone()).or_default();
                 ent.read(&p, md.len());
+                self.prompt_ms[1] = self.prompt_ms[1].max(ent.prompt_ms);
                 if ent.active(agora) {
                     let id = p.file_stem().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
                     let (activity, activity_ms) = ent.trace.visible(ent.started, agora);
@@ -775,7 +812,7 @@ impl Leitor {
             }
         }
         self.antes = lista.clone();
-        let mut est = Estado { ativo: !lista.is_empty(), n_ativos: lista.len(), pronto: true, claude_ativos: vivas.len(), codex_ativos: codex.len(), vivas: lista, fim: self.fim.clone(), fim_seq: self.fim_seq, ..Default::default() };
+        let mut est = Estado { ativo: !lista.is_empty(), n_ativos: lista.len(), pronto: true, claude_ativos: vivas.len(), codex_ativos: codex.len(), vivas: lista, fim: self.fim.clone(), fim_seq: self.fim_seq, prompt_ms: self.prompt_ms, ..Default::default() };
         let sess = if let Some(v) = vivas.first() {
             est.desde_ms = v.desde;
             est.nome = v.nome.clone();
@@ -858,6 +895,7 @@ pub fn exemplo() -> Estado {
         codex_ativos: 1,
         fim: Some(Viva { id: "c".into(), codex: false, nome: "Fix login bug".into(), projeto: "web".into(), desde_ms: agora_ms() - 312_000, ..Default::default() }),
         fim_seq: 0,
+        prompt_ms: [0; 2],
     }
 }
 /// O limite de verdade da janela de 5 h só o Claude Code sabe, e ele só os passa para a linha de status do
@@ -920,6 +958,71 @@ pub fn dolar(v: f64) -> String {
 mod testes {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn codex_commands_follow_user_events_even_within_a_turn() {
+        let mut session = CodexSession::default();
+        let event = |kind| json!({"type":"event_msg","payload":{"type":kind}});
+        let completed = |kind| json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":kind}}});
+        session.ingest(&event("task_started"), 100);
+        session.ingest(&json!({"type":"response_item","payload":{"type":"message","role":"user"}}), 120);
+        assert_eq!(session.prompt_ms, 0);
+        session.ingest(&completed("UserMessage"), 200);
+        session.ingest(&completed("CommandExecution"), 300);
+        session.ingest(&completed("AgentMessage"), 400);
+        assert_eq!(session.prompt_ms, 200);
+        session.ingest(&event("user_message"), 500);
+        session.ingest(&event("task_complete"), 600);
+        session.ingest(&completed("UserMessage"), 200);
+        assert_eq!(session.prompt_ms, 500);
+        assert!(session.completed);
+    }
+
+    #[test]
+    fn command_reader_waits_for_complete_lines_and_skips_child_sessions() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("wacos-command-{}.jsonl", std::process::id()));
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).unwrap();
+        let mut session = CodexSession::default();
+        let prompt = json!({"timestamp":"2026-01-01T00:00:01.125Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage"}}});
+        writeln!(file, "{}", json!({"type":"session_meta","payload":{"source":"desktop"}})).unwrap();
+        write!(file, "{prompt}").unwrap();
+        session.read(&path, file.metadata().unwrap().len());
+        assert_eq!(session.prompt_ms, 0);
+        writeln!(file).unwrap();
+        session.read(&path, file.metadata().unwrap().len());
+        assert_eq!(session.prompt_ms, data_ms("2026-01-01T00:00:01.125Z").unwrap());
+        drop(file);
+        for source in [json!("subagent"), json!({"subagent":{"thread_spawn":{}}})] {
+            let meta = json!({"type":"session_meta","payload":{"source":source}});
+            let data = format!("{meta}\n{prompt}\n");
+            std::fs::write(&path, &data).unwrap();
+            let mut child = CodexSession::default();
+            child.read(&path, data.len() as u64);
+            assert!(child.child && child.prompt_ms == 0);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn claude_commands_ignore_tool_results_and_injected_context() {
+        let mut record = json!({"type":"user","message":{"content":"build the app"}});
+        assert!(claude_prompt(&record));
+        for key in ["isMeta", "isCompactSummary", "isSidechain"] {
+            record[key] = json!(true);
+            assert!(!claude_prompt(&record));
+            record[key] = json!(false);
+        }
+        for content in [json!("  "), json!("<task-notification>done"), json!("[Request interrupted by user]"),
+            json!([{"type":"text","text":"output"},{"type":"tool_result"}])] {
+            record["message"]["content"] = content;
+            assert!(!claude_prompt(&record));
+        }
+        record["message"]["content"] = json!([{"type":"text","text":"keep going"}]);
+        assert!(claude_prompt(&record));
+        record["cwd"] = json!("C:\\WacOS-Siri");
+        assert!(!claude_prompt(&record));
+    }
 
     #[test]
     fn codex_activity_tracks_turns_and_ignores_unrelated_content() {

@@ -357,8 +357,117 @@ unsafe fn paint_outside(target: Option<&ID2D1DeviceContext>) {
     }
 }
 
+const ARRIVAL_MS: f64 = 1650.0;
+
+#[derive(Default)]
+struct CommandArrivals {
+    queued: [Option<f64>; 2],
+    started: [Option<f64>; 2],
+}
+
+impl CommandArrivals {
+    fn observe(&mut self, before: [i64; 2], after: [i64; 2], wall_ms: i64, now: f64) {
+        for i in 0..2 {
+            if after[i] > before[i] && (0..=6000).contains(&(wall_ms - after[i])) {
+                self.queued[i] = Some(now);
+            }
+        }
+    }
+
+    fn frame(&mut self, now: f64) -> [Option<f32>; 2] {
+        std::array::from_fn(|i| {
+            if self.queued[i].take().is_some_and(|at| now - at < 1500.0) {
+                self.started[i] = Some(now);
+            }
+            let elapsed = now - self.started[i]?;
+            (elapsed < ARRIVAL_MS).then_some(elapsed as f32)
+        })
+    }
+}
+
+fn command_path(w: f32, h: f32, side: f32, t: f32) -> Ponto {
+    let x = 0.5 * w + side * (0.20 * w + (0.30 * w + 24.0) * (1.0 - t));
+    pt(x, h + 8.0 + (1.0 - t) * (10.0 + 100.0 * t))
+}
+
+unsafe fn command_flight(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, w: f32, h: f32, codex: bool, ms: f32) {
+    let side = if codex { 1.0 } else { -1.0 };
+    let (ink, fold, light) = if codex { (0x609aff, 0x294fb9, 0xafe7ff) } else { (0xff9052, 0xbe4b29, 0xffd697) };
+    let style = redondo();
+    let line = |a, b, d, rgb, alpha| {
+        br.SetColor(&agent_color(rgb, alpha));
+        rt.DrawLine(a, b, br, d, style.as_ref());
+    };
+    let path = |t: f32| command_path(w, h, side, t);
+    let flight = (ms - 100.0) / 680.0;
+    let impact = ms - 780.0;
+    if (0.0..1.32).contains(&flight) {
+        for i in 0..16 {
+            let t = flight - 0.02 * i as f32;
+            if t <= 0.0 || t > 1.02 { continue; }
+            let a = path((t - 0.02).max(0.0));
+            let b = path(t.min(1.0));
+            let k = 1.0 - i as f32 / 16.0;
+            line(a, b, 5.0 * k, ink, 0.32 * k);
+            line(a, b, 1.8 * k, light, k);
+        }
+        let k = agent_ease(flight / 0.16) * agent_ease((1.0 - flight) / 0.12);
+        if k > 0.0 {
+            let c = path(flight);
+            let angle = (90.0 - 200.0 * flight).atan2(0.30 * w + 24.0);
+            let (sin, cos) = angle.sin_cos();
+            let p = |x: f32, y: f32| pt(c.x - side * k * (x * cos - y * sin), c.y + k * (x * sin + y * cos));
+            let tip = p(12.0, 0.0);
+            let wing = p(-11.0, -8.0);
+            let tail = p(-9.0, 8.0);
+            let crease = p(-5.0, 0.0);
+            let keel = p(-6.0, 5.0);
+            for (a, b) in [(wing, crease), (crease, tail), (tail, tip), (tip, wing)] {
+                line(a, b, 2.0 * k, 0x101829, 0.85);
+            }
+            for (a, b, color) in [(wing, crease, 0xffffff), (crease, tail, fold), (keel, tail, light), (keel, p(-1.0, 7.0), ink)] {
+                br.SetColor(&agent_color(color, 1.0));
+                poligono(rt, br, &[a, b, tip]);
+            }
+        }
+    }
+    if impact < -60.0 { return; }
+    let anchor = path(1.0);
+    let burst = (impact / 540.0).clamp(0.0, 1.0);
+    let spread = 1.0 - (1.0 - burst).powi(3);
+    if burst < 1.0 {
+        let center = pt(anchor.x, h + 12.0);
+        let r = 6.0 + 29.0 * spread;
+        br.SetColor(&agent_color(ink, 0.85 * (1.0 - burst)));
+        rt.DrawEllipse(&ell(center, r, r * 0.84), br, 1.55, None);
+        for i in 0..8 {
+            let (dy, dx) = (0.12 + i as f32 * 0.415).sin_cos();
+            let ray = |d| pt(center.x + dx * d, center.y + dy * d);
+            let len = r * if i % 2 == 0 { 1.16 } else { 0.92 };
+            line(ray(len * (0.55 + 0.45 * spread)), ray(len), 2.1 - burst, if i % 2 == 0 { light } else { ink }, 1.0 - burst);
+        }
+    }
+    let enter = ((impact + 60.0) / 260.0).clamp(0.0, 1.0) - 1.0;
+    let exit = agent_ease((impact - 550.0) / 210.0);
+    let k = (1.0 + 2.7 * enter.powi(3) + 1.7 * enter.powi(2)) * (1.0 - exit);
+    if k < 0.01 { return; }
+    let c = pt(anchor.x, h + 16.0 * k);
+    let p = |x: f32, y: f32| pt(c.x + k * x, c.y + k * y);
+    for (pad, color, alpha) in [(3.5, ink, 0.16), (1.4, ink, 1.0), (0.0, 0x101725, 1.0)] {
+        let rect = around(c.x, c.y, (28.0 + 2.0 * pad) * k, (19.0 + 2.0 * pad) * k);
+        br.SetColor(&agent_color(color, alpha));
+        rt.FillRoundedRectangle(&comum::rr(rect, (5.0 + pad) * k, (5.0 + pad) * k), br);
+    }
+    for dy in [-4.0, 4.0] {
+        line(p(-7.0, dy), p(-2.5, 0.0), 2.2 * k, light, 1.0);
+    }
+    let cursor = agent_ease((impact - 95.0) / 165.0);
+    line(p(0.5, 4.0), p(0.5 + 6.0 * cursor, 4.0), 2.2 * k, 0xffffff, cursor);
+}
+
 #[derive(Default)]
 struct AgentStage {
+    arrivals: CommandArrivals,
     surface: ui::Surface,
     atlas: ClawdAtlas,
     visible: bool,
@@ -381,7 +490,24 @@ impl AgentStage {
     unsafe fn paint(&mut self, target: Option<&ID2D1DeviceContext>, owner: HWND, bounds: RectF, scale: f32) -> bool {
         let photo = target.is_some();
         let choice = pag().suit_choice;
-        let elapsed = if photo { claude_tempo().unwrap_or_default() } else { self.clock.advance(anim::now()) };
+        let now = if photo { claude_tempo().unwrap_or_default() } else { anim::now() };
+        let frames = if photo {
+            match shell::setting("agent_command", "").as_str() {
+                "claude" => [Some(now as f32), None],
+                "codex" => [None, Some(now as f32)],
+                "both" => [Some(now as f32); 2],
+                _ => [None; 2],
+            }
+        } else {
+            self.arrivals.frame(now)
+        };
+        let show = frames.iter().flatten().fold(1.0f32, |k, &ms| {
+            k.min(1.0 - agent_ease(ms / 150.0) + agent_ease((ms - 1490.0) / 160.0))
+        });
+        let elapsed = if photo { now } else if show < 1.0 {
+            self.clock.last = Some(now);
+            self.clock.elapsed
+        } else { self.clock.advance(now) };
         let mut scene = Excursion::at((elapsed / SCENE_MS) as usize, choice);
         if photo {
             if let Ok(i) = shell::setting("agent_duel", "").parse::<usize>() {
@@ -424,12 +550,17 @@ impl AgentStage {
         let local = if photo { mat::trans(bounds.left, bounds.top) } else { mat::trans(margin, 0.0) };
         rt.SetTransform(&mat::mul(&local, &base));
         let ok = if let Ok(br) = rt.CreateSolidColorBrush(&WHITE, None) {
-            self.travel = agent_ease(u.min(1.0 - u) / 0.045);
+            self.travel = show * agent_ease(u.min(1.0 - u) / 0.045);
             if let Excursion::Team(index) = scene {
                 hero_team(&rt, &br, width, height, index, u, self.travel, choice.and_then(|i| HEROES.get(i).copied()));
             } else {
                 for (codex, side) in [(false, -1.0), (true, 1.0)] {
-                    self.actor(&rt, &br, width, height, scene, u, ms, side, codex);
+                    self.actor(&rt, &br, width, height, scene, u, ms, side, codex, show);
+                }
+            }
+            for (i, frame) in frames.into_iter().enumerate() {
+                if let Some(ms) = frame {
+                    command_flight(&rt, &br, width, height, i == 1, ms);
                 }
             }
             true
@@ -458,12 +589,13 @@ impl AgentStage {
         ms: u32,
         side: f32,
         codex: bool,
+        show: f32,
     ) {
         use std::f32::consts::{PI, TAU};
         use Excursion::*;
         let k = if scene == Lap {
             let local = u - side * 0.058;
-            agent_ease((local.min(1.0 - local) - 0.06) / 0.07)
+            show * agent_ease((local.min(1.0 - local) - 0.06) / 0.07)
         } else {
             self.travel
         };
@@ -599,6 +731,41 @@ impl AgentStage {
 #[cfg(test)]
 mod agent_stage_tests {
     use super::*;
+
+    #[test]
+    fn new_commands_start_on_first_visible_frame_and_expire_independently() {
+        let mut arrivals = CommandArrivals::default();
+        arrivals.observe([0, 0], [9000, 9500], 10000, 50.0);
+        assert_eq!(arrivals.frame(400.0), [Some(0.0); 2]);
+        arrivals.observe([9000, 9500], [9000, 9500], 10500, 550.0);
+        assert_eq!(arrivals.frame(550.0), [Some(150.0); 2]);
+        arrivals.observe([9000, 9500], [9000, 11000], 11010, 1010.0);
+        assert_eq!(arrivals.frame(1010.0), [Some(610.0), Some(0.0)]);
+        assert_eq!(arrivals.frame(400.0 + ARRIVAL_MS), [None, Some(1040.0)]);
+        assert_eq!(arrivals.frame(1010.0 + ARRIVAL_MS), [None; 2]);
+    }
+
+    #[test]
+    fn stale_commands_are_not_replayed_after_a_pause() {
+        let mut arrivals = CommandArrivals::default();
+        arrivals.observe([0; 2], [100, 20000], 10000, 10.0);
+        assert_eq!(arrivals.frame(20.0), [None; 2]);
+        arrivals.observe([100, 0], [9500, 9200], 10000, 40.0);
+        assert_eq!(arrivals.frame(3000.0), [None; 2]);
+    }
+
+    #[test]
+    fn simultaneous_flights_stay_in_separate_lanes_inside_the_stage() {
+        for w in [100.0, 150.0, 300.0, 450.0] {
+            for i in 0..=100 {
+                let t = i as f32 / 100.0;
+                let l = command_path(w, 28.0, -1.0, t);
+                let r = command_path(w, 28.0, 1.0, t);
+                assert!(l.x >= -25.0 && r.x <= w + 25.0 && r.x - l.x >= 39.9);
+                assert!((36.0..=67.0).contains(&l.y) && l.y == r.y);
+            }
+        }
+    }
 
     #[test]
     fn every_clawd_frame_stays_in_the_atlas_and_loops() {
