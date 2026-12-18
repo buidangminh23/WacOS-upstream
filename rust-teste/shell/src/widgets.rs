@@ -1819,15 +1819,30 @@ fn class_of(h: HWND) -> String {
     let n = unsafe { GetClassNameW(h, &mut c_) };
     String::from_utf16_lossy(&c_[..n.max(0) as usize])
 }
-/// a janela mais alta da área de trabalho (Progman / WorkerW): os widgets ficam logo acima dela
 fn desktop_top() -> HWND {
     unsafe {
-        let mut h = GetTopWindow(None).unwrap_or_default();
-        while !h.0.is_null() {
-            if mesa::is_desk_class(&class_of(h)) && IsWindowVisible(h).as_bool() {
-                return h;
+        let primary = mesa::hwnd();
+        if !primary.0.is_null() && IsWindowVisible(primary).as_bool() && class_of(primary) == "SequoiaMesa" {
+            return primary;
+        }
+        let shell = GetShellWindow();
+        if !shell.0.is_null() && IsWindowVisible(shell).as_bool() && class_of(shell) == "Progman"
+            && FindWindowExW(shell, None, w!("SHELLDLL_DefView"), None).is_ok()
+        {
+            return shell;
+        }
+        let mut worker = HWND::default();
+        while let Ok(next) = FindWindowExW(None, worker, w!("WorkerW"), None) {
+            if next.0.is_null() || next == worker {
+                break;
             }
-            h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+            worker = next;
+            if IsWindowVisible(worker).as_bool() && FindWindowExW(worker, None, w!("SHELLDLL_DefView"), None).is_ok() {
+                return worker;
+            }
+        }
+        if !shell.0.is_null() && IsWindowVisible(shell).as_bool() && class_of(shell) == "Progman" {
+            return shell;
         }
     }
     HWND::default()
@@ -1841,34 +1856,60 @@ fn place_at_desktop(i: usize) {
     unsafe {
         let desk = desktop_top();
         let mut above = if desk.0.is_null() { HWND::default() } else { GetWindow(desk, GW_HWNDPREV).unwrap_or_default() };
-        while !above.0.is_null() && is_ours(above) {
-            above = GetWindow(above, GW_HWNDPREV).unwrap_or_default(); // acima dos outros widgets também
+        while !above.0.is_null() && (is_ours(above) || !IsWindowVisible(above).as_bool() || IsIconic(above).as_bool()) {
+            above = GetWindow(above, GW_HWNDPREV).unwrap_or_default();
         }
         st.placing = true;
-        // Discord (build-66): sem a janela da mesa visível (ainda não achada, ou escondida) os widgets iam para o TOPO e
-        // cobriam os apps; aí ficam no fundo da pilha
-        let depois = if desk.0.is_null() { HWND_BOTTOM } else if above.0.is_null() { HWND_TOP } else { above };
-        let _ = SetWindowPos(st.w[i].wnd, depois, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        let _ = SetWindowPos(st.w[i].back, st.w[i].wnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let (back, face) = (st.w[i].back, st.w[i].wnd);
+        let placed = !above.0.is_null()
+            && GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0
+            && SetWindowPos(back, above, 0, 0, 0, 0, flags).is_ok()
+            && SetWindowPos(face, above, 0, 0, 0, 0, flags | SWP_NOOWNERZORDER).is_ok();
+        if !placed {
+            let _ = SetWindowPos(back, HWND_BOTTOM, 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(face, HWND_BOTTOM, 0, 0, 0, 0, flags | SWP_NOOWNERZORDER);
+            if !desk.0.is_null() && desk == mesa::hwnd() {
+                let _ = SetWindowPos(desk, HWND_BOTTOM, 0, 0, 0, 0, flags);
+            }
+        }
         st.placing = false;
     }
 }
-/// alguém (o Explorer, "mostrar a mesa") pôs a mesa por cima dos widgets?
-fn below_desktop(i: usize) -> bool {
-    let me = s().w[i].wnd;
-    unsafe {
-        let mut h = GetTopWindow(None).unwrap_or_default();
-        while !h.0.is_null() {
-            if h == me {
-                return false;
-            }
-            if mesa::is_desk_class(&class_of(h)) && IsWindowVisible(h).as_bool() {
-                return true;
-            }
-            h = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+fn desktop_stack_matches(pairs: &[(HWND, HWND)], mut windows: impl Iterator<Item = HWND>) -> bool {
+    for _ in pairs {
+        let (Some(back), Some(face)) = (windows.next(), windows.next()) else { return false };
+        if !pairs.contains(&(back, face)) {
+            return false;
         }
     }
-    false
+    true
+}
+fn sync_desktop_stack() {
+    let st = s();
+    if st.drag.is_some() || st.placing || !st.w.iter().any(|w| w.on) {
+        return;
+    }
+    let pairs: Vec<_> = st.w.iter().filter(|w| w.on).map(|w| (w.back, w.wnd)).collect();
+    unsafe {
+        let desk = desktop_top();
+        let first = if desk.0.is_null() {
+            GetTopWindow(None).and_then(|h| GetWindow(h, GW_HWNDLAST)).ok()
+        } else {
+            GetWindow(desk, GW_HWNDPREV).ok()
+        };
+        let visible = std::iter::successors(first, |&h| GetWindow(h, GW_HWNDPREV).ok())
+            .take(4096)
+            .filter(|&h| h != st.ghost && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool());
+        if desktop_stack_matches(&pairs, visible) {
+            return;
+        }
+    }
+    for i in 0..st.w.len() {
+        if st.w[i].on {
+            place_at_desktop(i);
+        }
+    }
 }
 // ---------------------------------------------------------------- grade
 // Como no Mac: os widgets se encaixam em casas de 170 pt com 16 pt entre elas, contadas a partir do canto superior
@@ -2545,13 +2586,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
         _ => DefWindowProcW(h, m, wp, lp),
     }
 }
-/// a mesa veio para a frente (Win+D, "mostrar a área de trabalho", clique na mesa): os widgets sobem na hora
+static DESKTOP_TIMER: AtomicIsize = AtomicIsize::new(0);
 unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     if obj != OBJID_WINDOW.0 || h.0.is_null() {
         return;
     }
-    if mesa::is_desk_class(&class_of(h)) {
-        let _ = PostMessageW(s().timer, WM_WG_DESK, WPARAM(0), LPARAM(0));
+    let timer = DESKTOP_TIMER.load(Ordering::Relaxed);
+    if timer != 0 {
+        let _ = PostMessageW(HWND(timer as *mut _), WM_WG_DESK, WPARAM(0), LPARAM(0));
     }
 }
 fn reposition_all() {
@@ -2612,13 +2654,7 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             LRESULT(0)
         }
         WM_WG_DESK => {
-            if st.drag.is_none() && (0..st.w.len()).any(|i| st.w[i].on && below_desktop(i)) {
-                for i in 0..st.w.len() {
-                    if st.w[i].on {
-                        place_at_desktop(i);
-                    }
-                }
-            }
+            sync_desktop_stack();
             LRESULT(0)
         }
         WM_WX_READY => {
@@ -2655,8 +2691,7 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                 st.last_work = work;
                 reposition_all();
             }
-            // ordem das janelas: todo segundo, só pelo primeiro widget ligado (barato: para no primeiro achado)
-            let below = (0..st.w.len()).find(|&i| st.w[i].on).is_some_and(below_desktop);
+            sync_desktop_stack();
             // a janela da frente cobre o widget inteiro (app maximizado ou em tela cheia): os ponteiros não são vistos,
             // então não pinta a cada segundo; descoberto, o próximo tique pinta tudo
             let frente = foreground_bounds();
@@ -2677,11 +2712,6 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
             for i in 0..st.w.len() {
                 if !st.w[i].on {
                     continue;
-                }
-                // arrastando: o arrastado fica por cima dos outros até soltar. Refazer a ordem aqui punha, um por um, os
-                // outros widgets acima dele, e ele passava por trás deles
-                if below && st.drag.is_none() {
-                    place_at_desktop(i);
                 }
                 // o digital sem segundos só muda na virada do minuto (all)
                 let k = st.w[i].kind;
@@ -2856,6 +2886,7 @@ pub fn create(hi: HINSTANCE) -> bool {
     unsafe {
         SetTimer(st.timer, 1, 1000, None);
         SetTimer(st.timer, 2, 15 * 60 * 1000, None);
+        DESKTOP_TIMER.store(st.timer.0 as isize, Ordering::Relaxed);
         crate::win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_foreground, 0, WINEVENT_OUTOFCONTEXT);
     }
     settings_changed(); // guarda o lugar atual do tempo
@@ -2931,6 +2962,25 @@ pub fn foto(tela_w: f32, tela_h: f32, barra_h: f32, dock_h: f32, todos: bool) {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn widgets_follow_desktop_in_either_pair_order() {
+        let [a, b, c, d, app] = [1usize, 2, 3, 4, 5].map(|id| HWND(id as *mut _));
+        let pairs = [(a, b), (c, d)];
+        assert!(desktop_stack_matches(&pairs, [a, b, c, d, app].into_iter()));
+        assert!(desktop_stack_matches(&pairs, [c, d, a, b, app].into_iter()));
+    }
+
+    #[test]
+    fn widgets_detect_apps_below_or_between_pairs_and_missing_layers() {
+        let [a, b, c, d, app] = [1usize, 2, 3, 4, 5].map(|id| HWND(id as *mut _));
+        let pairs = [(a, b), (c, d)];
+        for order in [[app, a, b, c, d], [a, b, app, c, d], [a, app, b, c, d], [a, c, b, d, app]] {
+            assert!(!desktop_stack_matches(&pairs, order.into_iter()));
+        }
+        assert!(!desktop_stack_matches(&pairs, [c, d].into_iter()));
+        assert!(!desktop_stack_matches(&pairs, std::iter::empty()));
+    }
 
     #[test]
     fn cidades_do_relogio_mundial() {
