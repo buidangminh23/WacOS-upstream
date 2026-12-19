@@ -239,9 +239,16 @@ fn pedido_decisao(d: serde_json::Value) -> String {
     serde_json::json!({ "decision": d }).to_string()
 }
 
-fn pedido_clique(arg: i32) {
+fn request_matches(p: &Pedido, pressed: Option<(u64, usize)>, arg: i32) -> bool {
+    pressed == Some((p.id, p.pergunta)) && (arg as usize) < pedido_botoes(p).len()
+}
+
+fn pedido_clique(pressed: Option<(u64, usize)>, arg: i32) {
     let Some(mut p) = pedido_atual() else { return };
-    let i = arg.max(0) as usize;
+    if !request_matches(&p, pressed, arg) {
+        return;
+    }
+    let i = arg as usize;
     match p.tipo {
         PedidoTipo::Permissao => {
             let d = match i {
@@ -350,6 +357,7 @@ unsafe fn draw_pedido(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: Rec
         text(dc, br, &linha1, &f.small, rf(caixa.left + 10.0, caixa.top + 5.0, caixa.right - 10.0, caixa.top + 19.0), col(cor.r, cor.g, cor.b, 1.0));
         text(dc, br, &linha2, &fonte_painel(12.0, DWRITE_FONT_WEIGHT_NORMAL), rf(caixa.left + 10.0, caixa.top + 21.0, caixa.right - 10.0, caixa.bottom - 5.0), WHITE);
     }
+    s().visible_request = Some((p.id, p.pergunta));
     let botoes = pedido_botoes(&p);
     let linhas = if botoes.len() > 3 { 2 } else { 1 };
     let por_linha = botoes.len().div_ceil(linhas).max(1);
@@ -385,4 +393,54 @@ fn pedido_exemplo(modo: &str) {
     };
     let linha = serde_json::json!({ "tool_name": ferramenta, "tool_input": entrada, "permission_suggestions": sug, "cwd": "C:\\Minh Spark\\WacOS" }).to_string();
     *PEDIDO_FOTO.get() = pedido_de_json(&linha);
+}
+
+#[cfg(test)]
+mod request_click_tests {
+    use super::*;
+
+    #[test]
+    fn peek_only_accepts_request_buttons() {
+        assert!(accepts_press(Mode::Peek, HitId::PedidoBtn));
+        assert!(!accepts_press(Mode::Peek, HitId::Play));
+        assert!(!accepts_press(Mode::Idle, HitId::PedidoBtn));
+        assert!(accepts_press(Mode::Open, HitId::Play));
+        assert!(accepts_press(Mode::Ia, HitId::IaX));
+    }
+
+    #[test]
+    fn peek_answers_only_the_question_and_button_pressed() {
+        let p = pedido_de_json(r#"{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Ready?","options":[{"label":"Approve"},{"label":"Revise"}]}]}}"#).unwrap();
+        let key = (p.id, p.pergunta);
+        assert!(!request_matches(&p, Some(key), -1));
+        assert!(!request_matches(&p, Some(key), 2));
+        assert!(!request_matches(&p, Some((key.0, 1)), 0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        PEDIDOS.lock().unwrap().push(PedidoVivo { p, tx });
+        s().mode = Mode::Peek;
+        s().running = true;
+        add_hit(HitId::PedidoBtn, rf(10.0, 10.0, 90.0, 40.0), 0);
+        add_hit(HitId::PedidoBtn, rf(100.0, 10.0, 180.0, 40.0), 1);
+        let mouse = |event, x: isize| unsafe {
+            proc_(HWND::default(), event, WPARAM(0), LPARAM((25 << 16) | x));
+        };
+        s().visible_request = Some((key.0 + 1, 0));
+        mouse(WM_LBUTTONDOWN, 50);
+        s().visible_request = Some(key);
+        mouse(WM_LBUTTONUP, 50);
+        mouse(WM_LBUTTONDOWN, 50);
+        mouse(WM_LBUTTONUP, 140);
+        assert!(rx.try_recv().is_err());
+        for (x, label) in [(50, "Approve"), (140, "Revise")] {
+            mouse(WM_LBUTTONDOWN, x);
+            mouse(WM_LBUTTONUP, x);
+            let response: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+            assert_eq!(response["decision"]["updatedInput"]["answers"]["Ready?"], label);
+        }
+        PEDIDOS.lock().unwrap().clear();
+        s().hits.clear();
+        s().visible_request = None;
+        s().mode = Mode::Hidden;
+        s().running = false;
+    }
 }
