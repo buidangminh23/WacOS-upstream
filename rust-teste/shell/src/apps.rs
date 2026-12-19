@@ -1004,6 +1004,12 @@ pub fn refresh() -> bool {
                 if n.is_empty() {
                     n = if pacote { display_name_of(&launch) } else { exe_name(&launch) };
                 }
+                if n.is_empty() && pacote {
+                    let owner = package_aumid_of_window(HWND(janela as *mut _));
+                    if owner.contains('!') {
+                        n = display_name_of(&format!("shell:AppsFolder\\{owner}"));
+                    }
+                }
                 if n.is_empty() {
                     n = exe_name(&exe);
                 }
@@ -1640,11 +1646,66 @@ pub fn ensure_icon(a: &mut App, px: i32) {
         (a.iw, a.ih, a.icon, a.mac) = (i.w, i.h, i.px, false);
         return;
     }
-    let img = ui::shell_image(&a.launch, px, true).or_else(|| ui::shell_image(&a.launch, px, false)).or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true) });
-    if let Some(mut i) = img {
+    if let Some(mut i) = fallback_icon(a, px) {
         ui::trim_to_square(&mut i);
         (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
     }
+}
+fn lacks_own_icon(path: &str) -> bool {
+    if !path.to_ascii_lowercase().ends_with(".exe") || path.as_bytes().get(1..3) != Some(b":\\") || path.encode_utf16().count() > 259 {
+        return false;
+    }
+    let mut name = [0u16; 260];
+    for (i, c) in path.encode_utf16().enumerate() {
+        name[i] = c;
+    }
+    unsafe { PrivateExtractIconsW(&name, 0, 0, 0, None, None, 0) == 0 }
+}
+fn window_icon(h: HWND) -> Option<ui::Img> {
+    unsafe {
+        for size in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
+            let mut result = 0;
+            if SendMessageTimeoutW(h, WM_GETICON, WPARAM(size as usize), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, Some(&mut result)).0 == 0 {
+                break;
+            }
+            if result != 0 {
+                if let Some(i) = image_from_hicon(HICON(result as *mut _)) {
+                    return Some(i);
+                }
+            }
+        }
+        [GCLP_HICON, GCLP_HICONSM].into_iter().find_map(|index| {
+            let icon = GetClassLongPtrW(h, index);
+            if icon == 0 { None } else { image_from_hicon(HICON(icon as *mut _)) }
+        })
+    }
+}
+fn package_aumid_of_window(h: HWND) -> String {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let mut buf = [0u16; 130];
+        let mut n = buf.len() as u32;
+        let found = GetApplicationUserModelId(process, &mut n, PWSTR(buf.as_mut_ptr())) == ERROR_SUCCESS;
+        let _ = CloseHandle(process);
+        if found { from_w(&buf) } else { String::new() }
+    }
+}
+fn fallback_icon(a: &App, px: i32) -> Option<ui::Img> {
+    let item = |path: &str| ui::shell_image(path, px, true).or_else(|| ui::shell_image(path, px, false));
+    let own = |path: &str| if path.is_empty() || lacks_own_icon(path) { None } else { item(path) };
+    let packaged = || {
+        a.wins.iter().map(|w| package_aumid_of_window(w.hwnd)).find(|id| id.contains('!')).and_then(|id| {
+            let target = format!("shell:AppsFolder\\{id}");
+            if target.eq_ignore_ascii_case(&a.launch) { None } else { item(&target) }
+        })
+    };
+    own(&a.launch)
+        .or_else(packaged)
+        .or_else(|| own(&a.exe))
+        .or_else(|| a.wins.iter().find_map(|w| window_icon(w.hwnd)))
+        .or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true) })
 }
 fn is_iphone_mirror(exe: &str, windows: &[AppWin]) -> bool {
     base_name(exe).eq_ignore_ascii_case("pythonw.exe")
@@ -1656,18 +1717,7 @@ fn iphone_mirror_window_icon(a: &App) -> Option<ui::Img> {
     if !is_iphone_mirror(&a.exe, &a.wins) {
         return None;
     }
-    a.wins.iter().find_map(|w| unsafe {
-        for size in [ICON_BIG, ICON_SMALL] {
-            let mut result = 0;
-            if SendMessageTimeoutW(w.hwnd, WM_GETICON, WPARAM(size as usize), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, Some(&mut result)).0 == 0 {
-                return None;
-            }
-            if result != 0 {
-                return image_from_hicon(HICON(result as *mut _));
-            }
-        }
-        None
-    })
+    a.wins.iter().find_map(|w| window_icon(w.hwnd))
 }
 
 unsafe fn image_from_hicon(icon: HICON) -> Option<ui::Img> {
@@ -2750,6 +2800,62 @@ mod dock_match_tests {
         assert!(!is_iphone_mirror(python, std::slice::from_ref(&other)));
         assert!(!is_iphone_mirror("other.exe", std::slice::from_ref(&mirror)));
         assert!(!is_iphone_mirror(python, &[mirror, other]));
+    }
+
+    #[test]
+    fn executables_without_icon_resources_are_detected() {
+        assert!(lacks_own_icon(r"C:\Windows\System32\where.exe"));
+        assert!(!lacks_own_icon(r"C:\Windows\explorer.exe"));
+        assert!(!lacks_own_icon(r"shell:AppsFolder\Vendor.App_abc!App"));
+        assert!(!lacks_own_icon(r"C:\Users\Public\Desktop\App.lnk"));
+    }
+
+    #[test]
+    fn an_app_whose_executable_has_no_icon_uses_its_window_icon() {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let icon = LoadIconW(None, IDI_INFORMATION).unwrap();
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Runtime icon"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, None, None).unwrap();
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
+            let exe = r"c:\windows\system32\where.exe";
+            let app = App {
+                id: "aumid:vendor.runtimeicon.0123".into(),
+                launch: r"shell:AppsFolder\Vendor.RuntimeIcon.0123".into(),
+                exe: exe.into(),
+                wins: vec![AppWin { hwnd, title: "Runtime icon".into(), ..Default::default() }],
+                ..Default::default()
+            };
+            let actual = fallback_icon(&app, 64);
+            let direct = App { id: exe.into(), launch: exe.into(), ..app.clone() };
+            let direct = fallback_icon(&direct, 64);
+            let expected = image_from_hicon(icon).unwrap();
+            DestroyWindow(hwnd).unwrap();
+            CoUninitialize();
+
+            for actual in [actual.unwrap(), direct.unwrap()] {
+                assert_eq!((actual.w, actual.h, &actual.px), (expected.w, expected.h, &expected.px));
+            }
+        }
+    }
+
+    #[test]
+    fn an_executable_with_its_own_icon_keeps_that_icon() {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let icon = LoadIconW(None, IDI_INFORMATION).unwrap();
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Own icon"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, None, None).unwrap();
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icon.0 as isize));
+            let exe = r"c:\windows\explorer.exe";
+            let app = App { id: exe.into(), launch: exe.into(), exe: exe.into(), wins: vec![AppWin { hwnd, title: "Own icon".into(), ..Default::default() }], ..Default::default() };
+            let actual = fallback_icon(&app, 64).unwrap();
+            let from_window = image_from_hicon(icon).unwrap();
+            let expected = ui::shell_image(exe, 64, true).unwrap();
+            DestroyWindow(hwnd).unwrap();
+            CoUninitialize();
+
+            assert_eq!((actual.w, actual.h, &actual.px), (expected.w, expected.h, &expected.px));
+            assert_ne!(actual.px, from_window.px);
+        }
     }
 
     #[test]
