@@ -97,6 +97,9 @@ pub fn lista() -> Option<Vec<App>> {
     if let Some(l) = LISTA.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return Some(l.clone());
     }
+    if crate::indexando_busca() {
+        return None;
+    }
     if crate::modo_foto() {
         return Some(le_agora());
     }
@@ -218,10 +221,10 @@ pub fn instalados() -> Page {
 pub fn pagina() -> Page {
     let mut p = Page::default();
     p.groups.push(g0(vec![
-        link_v("Aplicativos Instalados", || crate::paginas::push_page("Aplicativos Instalados", instalados), 0xE71D, C_BLUE, || lista().map(|l| l.len().to_string()).unwrap_or_default()),
-        link("Itens de Início", || crate::paginas::push_page("Itens de Início", crate::paginas::inicio), 0xE8FD, C_GRAY),
-        link("Aplicativos Padrão", || push_page("Aplicativos Padrão", default_apps), 0xE8B7, C_BLUE),
-        link("Recursos Opcionais", || push_page("Recursos Opcionais", optional_features), 0xE8B7, C_GRAY),
+        link_subpagina_v("Aplicativos Instalados", "Aplicativos Instalados", instalados, 0xE71D, C_BLUE, || lista().map(|l| l.len().to_string()).unwrap_or_default()),
+        link_subpagina("Itens de Início", "Itens de Início", crate::paginas::inicio, 0xE8FD, C_GRAY),
+        link_subpagina("Aplicativos Padrão", "Aplicativos Padrão", default_apps, 0xE8B7, C_BLUE),
+        link_subpagina("Recursos Opcionais", "Recursos Opcionais", optional_features, 0xE8B7, C_GRAY),
     ]));
     p.groups.push(g(vec![
         wc::so_windows("Aplicativos para Sites", "ms-settings:appsforwebsites", "Sites que abrem num app"),
