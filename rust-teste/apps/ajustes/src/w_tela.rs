@@ -352,7 +352,7 @@ fn linhas_com(com_popup: bool) -> Vec<Group> {
     }
     gs.push(g(vec![
         link("Várias telas e organização", || push_page("Várias telas e organização", arrangement), 0xE7F4, C_GRAY),
-        link("Gráficos", || crate::paginas::push_page("Gráficos", graficos), 0xE7F4, C_GRAY),
+        link_subpagina("Gráficos", "Gráficos", graficos, 0xE7F4, C_GRAY),
         link("Perfil de cor", || push_page("Perfil de cor", color_profiles), 0xE790, C_GRAY),
     ], "Avançado", ""));
     let _ = (setting, set_setting);
