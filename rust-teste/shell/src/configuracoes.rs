@@ -25,7 +25,7 @@ use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use crate::{log, shell};
 
 pub fn ligado() -> bool {
-    shell::setting("ajustes_no_lugar_windows", "1") == "1"
+    shell::setting("ajustes_no_lugar_windows", "0") == "1"
 }
 
 static PERMITIR_ATE: AtomicU64 = AtomicU64::new(0);
