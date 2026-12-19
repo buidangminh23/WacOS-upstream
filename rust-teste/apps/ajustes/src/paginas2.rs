@@ -155,7 +155,7 @@ pub fn transparencia_efeitos() -> Page {
     let mut lente = toggle("Lente líquida", is1("vidro_lente", "1"), flag_set_rb("vidro_lente"), "Vidro pela GPU com a ótica do rust-glass: a borda separa as cores num arco-íris contínuo, a linha escura do contorno pega a cor do que está atrás e o fio de luz ganha a cor do conteúdo. Liga o vidro pela GPU junto.");
     lente.enabled = gpu.enabled;
     // vidro_animacoes: as interações do rust-glass (molas, lente nos botões, luz do toque, gotas, menus que crescem)
-    let mut liquidas = toggle("Animações líquidas", is1("vidro_animacoes", "1"), |v| {
+    let mut liquidas = toggle("Animações líquidas", is1("vidro_animacoes", "0"), |v| {
         set_setting("vidro_animacoes", if v { "1" } else { "0" });
         comum::liquido::set_ligado(v);
         rebuild();

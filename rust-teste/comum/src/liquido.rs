@@ -6,7 +6,7 @@
 //! Tudo aqui é sem alocação: os apps guardam os estados (`Spring`, `Thumb`, `Toque`...) nas suas próprias estruturas
 //! e chamam `step` a cada quadro só enquanto algo se mexe (os `step` devolvem `true` enquanto ainda se movem).
 //!
-//! Ajustes: `vidro_animacoes` (Ajustes > Transparência e Efeitos > "Animações líquidas", padrão 1) liga tudo;
+//! Ajustes: `vidro_animacoes` (Ajustes > Transparência e Efeitos > "Animações líquidas", padrão 0) liga tudo;
 //! `reduzir_movimento`, `reduzir_transparencia` e `aumentar_contraste` (Acessibilidade) entram como no `Theme` do
 //! rust-glass; `vidro_tinta` (0..1, 0,5 = padrão do WacOS) vira o `glass_tint` (0,35 = padrão do rust-glass).
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -121,7 +121,7 @@ pub fn recarregar() {
     let s = crate::ajustes::ler_padrao();
     let um = |k: &str, p: &str| s.get(k).map(|v| v.trim() == "1").unwrap_or(p == "1");
     let mut f = 0;
-    if um("vidro_animacoes", "1") {
+    if um("vidro_animacoes", "0") {
         f |= F_LIGADO;
     }
     if um("reduzir_movimento", "0") {
@@ -143,7 +143,7 @@ fn alto_contraste_do_windows() -> bool {
     let mut h = HIGHCONTRASTW { cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
     unsafe { SystemParametersInfoW(SPI_GETHIGHCONTRAST, h.cbSize, Some(&mut h as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok() && h.dwFlags & HCF_HIGHCONTRASTON == HCF_HIGHCONTRASTON }
 }
-/// "Animações líquidas" (vidro_animacoes, padrão 1)
+/// "Animações líquidas" (vidro_animacoes, padrão 0)
 pub fn ligado() -> bool {
     flags() & F_LIGADO != 0
 }
