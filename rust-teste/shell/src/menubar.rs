@@ -2858,8 +2858,8 @@ fn run(id: i32, app: Option<&mut App>) {
                 let finder = app.as_ref().is_none_or(|a| a.finder);
                 let (nome, exe) = match app.as_ref().filter(|a| !a.finder) {
                     Some(a) => {
-                        // Apps identificados pelo AUMID (inclusive o Chrome) podem vir sem caminho no Dock.
-                        let exe = if a.exe.is_empty() && !fg.0.is_null() { apps::exe_of_window(fg) } else { a.exe.clone() };
+                        let live = if fg.0.is_null() { String::new() } else { apps::exe_of_window(fg).to_lowercase() };
+                        let exe = apps::current_app_exe(&a.exe, &live).to_owned();
                         (a.name.clone(), exe)
                     }
                     None => ("Finder".to_string(), format!("{}\\{}", shell::dir(), comum::nomes::EXE_FINDER)),

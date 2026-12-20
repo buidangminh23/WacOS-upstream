@@ -337,6 +337,32 @@ pub fn exe_name(exe: &str) -> String {
 fn version_description(exe: &str) -> Option<String> {
     version_field(exe, &["FileDescription"])
 }
+fn package_exe_key(path: &str) -> Option<(&str, &str, &str, &str)> {
+    let (root, rest) = path.split_once(r"\windowsapps\")?;
+    let (folder, relative) = rest.split_once('\\')?;
+    let (name, rest) = folder.split_once('_')?;
+    let (version, suffix) = rest.split_once('_')?;
+    let (_, publisher) = suffix.split_once("__")?;
+    if name.is_empty() || publisher.is_empty() || version.split('.').count() != 4
+        || !version.split('.').all(|part| part.parse::<u16>().is_ok())
+    {
+        return None;
+    }
+    Some((root, name, suffix, relative))
+}
+
+pub(super) fn current_app_exe<'a>(saved: &'a str, live: &'a str) -> &'a str {
+    if live.is_empty() || saved == live {
+        return saved;
+    }
+    if saved.is_empty() || (!is_shared_browser_exe(live) && same_app_exe(saved, live))
+        || package_exe_key(saved).is_some_and(|key| Some(key) == package_exe_key(live))
+    {
+        return live;
+    }
+    saved
+}
+
 pub(super) fn exe_version(exe: &str) -> Option<String> {
     version_field(exe, &["ProductVersion", "FileVersion"])
 }
@@ -373,6 +399,24 @@ fn version_field(exe: &str, fields: &[&str]) -> Option<String> {
 #[cfg(test)]
 mod version_tests {
     use super::*;
+
+    #[test]
+    fn updated_package_uses_the_live_executable_for_about_and_dock() {
+        let saved = r"c:\program files\windowsapps\vendor.app_1.2.3.4_x64__publisher\app\client.exe";
+        let live = r"c:\program files\windowsapps\vendor.app_2.0.0.0_x64__publisher\app\client.exe";
+        assert_eq!(current_app_exe(saved, live), live);
+        assert_eq!(current_app_exe("", live), live);
+        assert_eq!(current_app_exe(saved, ""), saved);
+        for other in [
+            live.replace("publisher", "another"),
+            live.replace("vendor.app", "other.app"),
+            live.replace("client.exe", "worker.exe"),
+            live.replace(r"\app\", r"\tools\"),
+            r"c:\windows\system32\applicationframehost.exe".into(),
+        ] {
+            assert_eq!(current_app_exe(saved, &other), saved);
+        }
+    }
 
     #[test]
     fn reads_windows_version_without_opening_the_program() {
@@ -977,7 +1021,7 @@ pub fn refresh() -> bool {
             if a.pinned {
                 if let Some(win_exe) = exe_of.get(&a.id).filter(|e| !e.is_empty()) {
                     let cur_exe = lower(&a.exe);
-                    if cur_exe.is_empty() || (!is_shared_browser_exe(win_exe) && cur_exe != *win_exe && same_app_exe(&cur_exe, win_exe)) {
+                    if current_app_exe(&cur_exe, win_exe) != cur_exe {
                         a.exe = win_exe.clone();
                         salvar_perfis = true;
                     }
