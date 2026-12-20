@@ -2438,6 +2438,9 @@ fn show_em(mut cx: i32, mut cy: i32, animar: bool) {
 }
 /// pergunta do próprio Shell (Esvaziar Lixeira do Dock, Desligar...): o mesmo alerta, no meio da tela
 pub fn confirm(titulo: &str, texto: &str, botao: &str, ok: Box<dyn FnOnce()>, icone: &str) {
+    show_confirmation(titulo, texto, botao, ok, icone, false);
+}
+fn show_confirmation(titulo: &str, texto: &str, botao: &str, ok: Box<dyn FnOnce()>, icone: &str, single: bool) {
     let st = g();
     if !st.target.0.is_null() || st.on_choice.is_some() || st.on_resp.is_some() {
         return; // já tem um alerta aberto
@@ -2447,7 +2450,16 @@ pub fn confirm(titulo: &str, texto: &str, botao: &str, ok: Box<dyn FnOnce()>, ic
     st.yes = botao.into();
     st.no = tr("Cancelar");
     st.on_yes = Some(ok);
-    set_icon(icone);
+    st.single = single;
+    let custom = single.then(|| apps::custom_icon(titulo, icone));
+    if let Some(mut img) = custom.as_deref().and_then(crate::dock::load_styled_icon) {
+        ui::trim_to_square(&mut img);
+        st.icon = None;
+        st.icon_of = format!("about:{icone}");
+        st.icon_img = Some(if img.w > 128 { ui::reduz(img, 128) } else { img });
+    } else {
+        set_icon(icone);
+    }
     let mut c = POINT::default();
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
@@ -2546,9 +2558,7 @@ fn passa_contagem() {
 }
 /// aviso do próprio Shell com um botão só (o "Sobre" dos apps do WacOS, issue #548): fecha no OK, Esc ou Enter
 pub fn informar(titulo: &str, texto: &str, icone: &str) {
-    confirm(titulo, texto, &tr("OK"), Box::new(|| {}), icone);
-    g().single = true;
-    paint();
+    show_confirmation(titulo, texto, &tr("OK"), Box::new(|| {}), icone, true);
 }
 fn is_delete_dialog(h: HWND) -> bool {
     if class_of(h) != "#32770" {
