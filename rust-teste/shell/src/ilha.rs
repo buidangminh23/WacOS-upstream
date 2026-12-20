@@ -569,6 +569,8 @@ struct S {
     hover_arg: i32,
     press_hit: HitId,
     press_arg: i32,
+    visible_request: Option<(u64, usize)>,
+    pressed_request: Option<(u64, usize)>,
     press_pt: POINT,
     flash_at: f64,
     flash_clip: i32,
@@ -680,6 +682,8 @@ fn s() -> &'static mut S {
         hover_arg: -1,
         press_hit: HitId::None,
         press_arg: -1,
+        visible_request: None,
+        pressed_request: None,
         press_pt: POINT::default(),
         flash_at: 0.0,
         flash_clip: -1,
@@ -8625,6 +8629,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext) {
         layer(st.prev, 1.0 - (t / 70.0) as f32, 1e9);
     }
     st.hits.clear();
+    st.visible_request = None;
     let delay = if st.mode == Mode::Open {
         0.0
     } else if matches!(st.prev, Mode::Open | Mode::Peek | Mode::Ia) {
@@ -8743,6 +8748,9 @@ fn lp(l: LPARAM) -> Ponto {
 fn inside(r: &RectF, p: Ponto) -> bool {
     p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
 }
+fn accepts_press(mode: Mode, id: HitId) -> bool {
+    matches!(mode, Mode::Open | Mode::Ia) || (mode == Mode::Peek && id == HitId::PedidoBtn)
+}
 fn hit_at(p: Ponto) -> Option<Hit> {
     s().hits.iter().rev().find(|h| inside(&h.r, p)).copied()
 }
@@ -8804,7 +8812,7 @@ fn click_hit(h: Hit, p: Ponto) {
         escrita_fim();
     }
     match h.id {
-        HitId::PedidoBtn => pedido_clique(h.arg),
+        HitId::PedidoBtn => pedido_clique(st.pressed_request.take(), h.arg),
         HitId::IaProvPill | HitId::IaModPill | HitId::IaMenu => px_ia_clique(h.id, h.arg),
         HitId::VzLingua | HitId::VzLinguaItem | HitId::VzSo | HitId::VzImporta | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::VzBusca | HitId::VzLimpa => vz_clique(h.id, h.arg),
         HitId::ChatOuvir => px_ouvir(h.arg),
@@ -9897,7 +9905,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
         }
         WM_LBUTTONDOWN => {
             DE_PASSAGEM.store(false, Ordering::Relaxed); // clicou dentro: agora fica aberta como aberta de propósito
-            let ht = if matches!(st.mode, Mode::Open | Mode::Ia) { hit_at(lp(l)) } else { None };
+            let ht = hit_at(lp(l)).filter(|hit| accepts_press(st.mode, hit.id));
+            st.pressed_request = st.visible_request.filter(|_| ht.is_some_and(|hit| hit.id == HitId::PedidoBtn));
             st.press_hit = ht.map(|x| x.id).unwrap_or(HitId::None);
             st.press_arg = ht.map(|x| x.arg).unwrap_or(-1);
             st.press_pt = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
