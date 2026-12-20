@@ -1,18 +1,40 @@
-# On every commit to main: checks that WacOS builds (build.cmd plus the 32/64-bit title bar DLLs).
-# Releases are published from the author's PC with tools\publicar.ps1: the full package carries the SF fonts,
-# macOS sounds and cursor, which are not in this repository.
 name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, minhspark/main]
+  pull_request:
+    branches: [main, minhspark/main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: windows-2022
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Test Rust workspace
+        shell: pwsh
+        working-directory: rust-teste
+        run: |
+          $env:APPDATA = Join-Path $env:RUNNER_TEMP 'wacos-tests/roaming'
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'wacos-tests/local'
+          $env:TEMP = Join-Path $env:RUNNER_TEMP 'wacos-tests/tmp'
+          $env:TMP = $env:TEMP
+          New-Item -ItemType Directory -Force -Path $env:APPDATA, $env:LOCALAPPDATA, $env:TEMP | Out-Null
+          $env:WACOS_EDICAO_UNICA = '1'
+          cargo check --locked --workspace
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p wacos-notas --test data -- --test-threads=1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --workspace --exclude wacos-gancho-teste --exclude wacos-notas --no-fail-fast -- --test-threads=1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Build
         shell: cmd
