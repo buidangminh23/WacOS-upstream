@@ -1657,6 +1657,17 @@ fn icon_exe(a: &App) -> String {
 fn styled_custom(f: &str, st: &str) -> bool {
     f.to_lowercase().ends_with(&format!(".{st}.png"))
 }
+pub(crate) fn load_styled_icon(path: &str) -> Option<ui::Img> {
+    if path.is_empty() {
+        return None;
+    }
+    let mut img = apps::load_custom_icon(path)?;
+    let style = ui::icon_style();
+    if style != "padrao" && !styled_custom(path, &style) {
+        ui::style_icon(img.w, img.h, &mut img.px, &style);
+    }
+    Some(img)
+}
 fn custom_icon_path(a: &App) -> String {
     apps::custom_icon(&icon_name(a), &icon_exe(a))
 }
@@ -1678,13 +1689,9 @@ fn fixo_proprio(rt: &ID2D1RenderTarget, nome: &str) -> Option<ID2D1Bitmap> {
         return None;
     }
     let f = apps::custom_icon(nome, "");
-    let img = if f.is_empty() { None } else { apps::load_custom_icon(&f) };
+    let img = load_styled_icon(&f);
     d().custom_icon.insert(ck, img.is_some());
-    let mut img = img?;
-    let st = ui::icon_style();
-    if st != "padrao" && !styled_custom(&f, &st) {
-        ui::style_icon(img.w, img.h, &mut img.px, &st);
-    }
+    let img = img?;
     let b = ui::bitmap(rt, img.w, img.h, &img.px);
     d().bmps.insert(bk, b.clone());
     b
@@ -1697,13 +1704,9 @@ fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
     }
     if d().custom_icon.get(&a.id) != Some(&false) {
         let f = custom_icon_path(a);
-        let img = if f.is_empty() { None } else { apps::load_custom_icon(&f) };
+        let img = load_styled_icon(&f);
         d().custom_icon.insert(a.id.clone(), img.is_some());
-        if let Some(mut img) = img {
-            let st = ui::icon_style();
-            if st != "padrao" && !styled_custom(&f, &st) {
-                ui::style_icon(img.w, img.h, &mut img.px, &st);
-            }
+        if let Some(img) = img {
             let b = ui::bitmap(rt, img.w, img.h, &img.px);
             d().bmps.insert(pk, b.clone());
             if b.is_some() {
@@ -5520,6 +5523,15 @@ mod dock_physics_tests {
         assert_eq!(title_badge("(abc) Text"), 0);
         assert_eq!(title_badge("(12345) TooLong"), 0);
         assert_eq!(title_badge("Normal Window"), 0);
+    }
+
+    #[test]
+    fn custom_icons_keep_their_matching_style_and_allow_missing_files() {
+        assert!(styled_custom("ChatGPT.Escuro.png", "escuro"));
+        assert!(!styled_custom("ChatGPT.png", "escuro"));
+        assert!(!styled_custom("ChatGPT.escuro.png", "claro"));
+        assert!(load_styled_icon("").is_none());
+        assert!(load_styled_icon("missing-icon-test.invalid").is_none());
     }
 
     #[test]
