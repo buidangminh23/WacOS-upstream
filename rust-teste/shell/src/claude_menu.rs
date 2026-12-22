@@ -1,7 +1,8 @@
 use comum::ctxmenu::Item;
-use comum::windows::core::{Interface, VARIANT};
+use comum::windows::core::{w, Interface, VARIANT};
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::System::Com::*;
+use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::UI::Accessibility::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use std::time::{Duration, Instant};
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 const BASE: i32 = 0x2000_0000;
 type Path = Vec<String>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Menu {
     pub items: Vec<Item>,
     pub titles: Vec<String>,
@@ -97,6 +98,28 @@ unsafe extern "system" fn collect(hwnd: HWND, param: LPARAM) -> BOOL {
 
 type Element = IUIAutomationElement;
 
+const EXPAND: comum::windows::core::PCWSTR = w!("WacOSClaudeExpand");
+
+struct Expansion(HWND, HANDLE);
+
+impl Expansion {
+    unsafe fn begin(app: HWND) -> Option<Self> {
+        let stamp = HANDLE(GetTickCount().max(1) as usize as *mut _);
+        SetPropW(app, EXPAND, stamp).ok()?;
+        Some(Self(app, stamp))
+    }
+}
+
+impl Drop for Expansion {
+    fn drop(&mut self) {
+        unsafe {
+            if GetPropW(self.0, EXPAND) == self.1 {
+                let _ = RemovePropW(self.0, EXPAND);
+            }
+        }
+    }
+}
+
 impl Session {
     unsafe fn active(&self) -> bool {
         Instant::now() < self.deadline && GetForegroundWindow() == self.app
@@ -120,10 +143,11 @@ impl Session {
         if !self.active() || !e.CurrentIsEnabled().ok()?.as_bool() {
             return None;
         }
-        e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
-            .ok()?
-            .Expand()
+        let pattern = e
+            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
             .ok()?;
+        let _scope = Expansion::begin(self.app)?;
+        pattern.Expand().ok()?;
         self.opened = true;
         let start = Instant::now();
         while self.active() && start.elapsed() < Duration::from_millis(500) {
@@ -175,14 +199,9 @@ impl Session {
                 .unwrap_or(false);
             if nested {
                 let entries = if enabled {
-                    let entries = self
-                        .expand(&child, &name)
+                    self.expand(&child, &name)
                         .and_then(|sub| self.read(&sub, &next, result))
-                        .unwrap_or_default();
-                    if let Ok(pattern) = child.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
-                        let _ = pattern.Collapse();
-                    }
-                    entries
+                        .unwrap_or_default()
                 } else {
                     Vec::new()
                 };
@@ -337,6 +356,7 @@ mod tests {
         let pid = target(app).expect("Bring Claude Desktop to the foreground");
         let start = Instant::now();
         let menu = snapshot(app.0 as isize, pid, None).expect("Claude menu");
+        assert!(unsafe { GetPropW(app, EXPAND) }.0.is_null());
         println!("Read {} commands in {:?}", menu.paths.len(), start.elapsed());
         for item in &menu.items {
             println!(
@@ -348,5 +368,7 @@ mod tests {
         }
         assert!(menu.items.iter().all(|item| !item.sub.is_empty()));
         assert!(menu.paths.iter().any(|path| path.len() >= 3));
+        assert!(menu.paths.iter().any(|path| path.iter().any(|s| s == "Split View")));
+        assert!(menu.paths.iter().any(|path| path.iter().any(|s| s == "Troubleshooting")));
     }
 }

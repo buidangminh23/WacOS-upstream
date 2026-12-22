@@ -246,6 +246,47 @@ fn abre_escondida(h: HWND) {
         }
     }
 }
+const CLAUDE_POPUP: PCWSTR = w!("WacOSClaudePopup");
+const CLAUDE_POPUP_TIMER: usize = 0x4D434C44;
+
+unsafe fn restore_claude_popup(h: HWND) {
+    if GetPropW(h, CLAUDE_POPUP).0.is_null() {
+        return;
+    }
+    let _ = KillTimer(h, CLAUDE_POPUP_TIMER);
+    let _ = RemovePropW(h, CLAUDE_POPUP);
+    let off = 0i32;
+    let _ = DwmSetWindowAttribute(h, DWMWA_CLOAK, &off as *const _ as *const _, 4);
+}
+
+unsafe extern "system" fn claude_popup_timeout(h: HWND, _: u32, _: usize, _: u32) {
+    crate::guarda((), || restore_claude_popup(h));
+}
+
+unsafe fn prepare_claude_popup(h: HWND) {
+    let flags = WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
+    if get_style(h) as u32 & WS_POPUP.0 == 0 || get_ex(h) as u32 & flags != flags {
+        return;
+    }
+    let owner = owner_of(h);
+    if owner.0.is_null() || owner != GetForegroundWindow() {
+        return;
+    }
+    let stamp = GetPropW(owner, w!("WacOSClaudeExpand")).0 as u32;
+    if stamp == 0 || GetTickCount().wrapping_sub(stamp) > 1000 || class_name(h) != "Chrome_WidgetWin_1" || exe_name() != "claude.exe" {
+        return;
+    }
+    if cloaked(h) || !GetPropW(h, CLAUDE_POPUP).0.is_null() || SetPropW(h, CLAUDE_POPUP, HANDLE(1 as *mut _)).is_err() {
+        return;
+    }
+    let on = 1i32;
+    if DwmSetWindowAttribute(h, DWMWA_CLOAK, &on as *const _ as *const _, 4).is_err() {
+        let _ = RemovePropW(h, CLAUDE_POPUP);
+    } else if SetTimer(h, CLAUDE_POPUP_TIMER, 5000, Some(claude_popup_timeout)) == 0 {
+        restore_claude_popup(h);
+    }
+}
+
 /// segundo gancho, posto pela própria DLL só nesta thread (sem módulo): pega a janela nova no WM_SHOWWINDOW, antes de
 /// ela aparecer, então já abre com a barra do Mac na cor certa
 unsafe extern "system" fn show_proc(code: i32, w_: WPARAM, l: LPARAM) -> LRESULT {
@@ -268,6 +309,11 @@ unsafe extern "system" fn show_proc(code: i32, w_: WPARAM, l: LPARAM) -> LRESULT
                 alerta_cedo(h);
             }
             let wp = if m.message == WM_WINDOWPOSCHANGING && m.lParam.0 != 0 { Some(&*(m.lParam.0 as *const WINDOWPOS)) } else { None };
+            if m.message == WM_CREATE || (m.message == WM_SHOWWINDOW && m.wParam.0 != 0) || wp.is_some_and(|p| p.flags.contains(SWP_SHOWWINDOW)) {
+                prepare_claude_popup(h);
+            } else if m.message == WM_WINDOWPOSCHANGED && m.lParam.0 != 0 && (*(m.lParam.0 as *const WINDOWPOS)).flags.contains(SWP_HIDEWINDOW) {
+                restore_claude_popup(h);
+            }
             // vai sumir (fechar/esconder, não minimizar): o Shell tira a foto agora, com ela ainda na tela, e anima
             if let Some(wp) = wp {
                 if wp.flags.0 & SWP_HIDEWINDOW.0 != 0 && visible(h) && GetPropW(h, w!("MacJanelaAbrindo")).0.is_null() && open_close_eligible(h) && !cloaked(h) {

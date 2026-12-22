@@ -3215,17 +3215,34 @@ struct ClaudeRequest {
     menu: Option<crate::claude_menu::Menu>,
 }
 static CLAUDE_RESULT: Mutex<Option<ClaudeRequest>> = Mutex::new(None);
-static CLAUDE_SWITCH: Mutex<Option<ClaudeRequest>> = Mutex::new(None);
+struct CachedClaudeMenu {
+    created: std::time::Instant,
+    target: isize,
+    pid: u32,
+    title: Option<String>,
+    menu: crate::claude_menu::Menu,
+}
+
+static CLAUDE_CACHE: Mutex<Vec<CachedClaudeMenu>> = Mutex::new(Vec::new());
+
+fn clear_claude_cache() {
+    CLAUDE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn cached_claude_menu(hit: i32, title: &Option<String>) -> Option<ClaudeRequest> {
+    let window = s().fg;
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)); }
+    let mut cache = CLAUDE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|entry| entry.target == window.0 as isize && entry.pid == pid && entry.created.elapsed().as_secs() < 8);
+    let entry = cache.iter().rev().find(|entry| entry.title.is_none() || entry.title == *title)?;
+    Some(ClaudeRequest { target: entry.target, pid, hit, title: title.clone(), menu: Some(entry.menu.clone()) })
+}
 
 fn load_claude_menu(hit: i32, title: Option<String>) {
-    let cached = CLAUDE_SWITCH.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if s().trocando {
-        if let Some(mut request) = cached.filter(|r| r.target == s().fg.0 as isize) {
-            request.hit = hit;
-            request.title = title;
-            show_claude_menu(request);
-            return;
-        }
+    if let Some(request) = cached_claude_menu(hit, &title) {
+        show_claude_menu(request);
+        return;
     }
     if LENDO_MENU.swap(true, Ordering::SeqCst) {
         return;
@@ -3235,6 +3252,11 @@ fn load_claude_menu(hit: i32, title: Option<String>) {
     std::thread::spawn(move || unsafe {
         let pid = crate::claude_menu::target(HWND(target as *mut _)).unwrap_or_default();
         let menu = (pid != 0).then(|| crate::claude_menu::snapshot(target, pid, title.as_deref())).flatten();
+        if let Some(snapshot) = menu.as_ref() {
+            let mut cache = CLAUDE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            cache.retain(|entry| title.is_some() && entry.target == target && entry.pid == pid && entry.title != title);
+            cache.push(CachedClaudeMenu { created: std::time::Instant::now(), target, pid, title: title.clone(), menu: snapshot.clone() });
+        }
         *CLAUDE_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ClaudeRequest { target, pid, hit, title, menu });
         if PostMessageW(HWND(bar as *mut _), WM_CLAUDE_MENU, WPARAM(0), LPARAM(0)).is_err() {
             CLAUDE_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -3261,7 +3283,6 @@ fn show_claude_menu(request: ClaudeRequest) {
     if !menu.titles.is_empty() {
         s().claude_titles = (target, menu.titles.clone());
     }
-    let original = full.then(|| menu.items.clone());
     if let Some(t) = title {
         if menu.items.is_empty() || (full && !menu.select_group(&t)) {
             menu.items = generic_menu(&t, active_app().as_deref());
@@ -3273,10 +3294,8 @@ fn show_claude_menu(request: ClaudeRequest) {
         menu.items.extend(app_menu(active_app().as_deref()));
     }
     let id = show_at(hit, &menu.items);
-    if let Some(items) = original.filter(|_| s().trocando && id == 0) {
-        menu.items = items;
-        *CLAUDE_SWITCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(ClaudeRequest { target, pid, hit, title: None, menu: Some(menu) });
-        return;
+    if id != 0 {
+        clear_claude_cache();
     }
     if let Some(path) = menu.action(id) {
         crate::claude_menu::invoke(target, pid, path);
@@ -3329,7 +3348,6 @@ fn click(p: Ponto, right: bool) {
         load_claude_menu(hit, title);
         return;
     }
-    CLAUDE_SWITCH.lock().unwrap_or_else(|e| e.into_inner()).take();
     let sc = ui::scale(cur());
     let mut wr = RECT::default();
     unsafe {
@@ -4827,6 +4845,7 @@ pub fn update() {
                 s().finder_active = true;
                 s().fg = HWND::default();
             } else if fg != s().fg && !IsIconic(fg).as_bool() && !janela_fantasma(fg) {
+                clear_claude_cache();
                 // uma janela minimizada nunca é o app ativo: o Windows pode dar o foco a uma por um instante
                 // quando uma janela nossa se esconde (Launchpad fecha sem devolver o foco à mesa) e a barra
                 // piscava o nome dela (bug 3)
