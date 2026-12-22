@@ -175,13 +175,13 @@ impl Session {
                 .unwrap_or(false);
             if nested {
                 let entries = if enabled {
-                    let sub = self.expand(&child, &name)?;
-                    let entries = self.read(&sub, &next, result)?;
-                    child
-                        .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
-                        .ok()?
-                        .Collapse()
-                        .ok()?;
+                    let entries = self
+                        .expand(&child, &name)
+                        .and_then(|sub| self.read(&sub, &next, result))
+                        .unwrap_or_default();
+                    if let Ok(pattern) = child.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                        let _ = pattern.Collapse();
+                    }
                     entries
                 } else {
                     Vec::new()
@@ -235,6 +235,10 @@ impl Session {
 fn with_menu<T>(handle: isize, pid: u32, work: impl FnOnce(&mut Session, Element) -> Option<T>) -> Option<T> {
     unsafe {
         let app = HWND(handle as *mut _);
+        let start = Instant::now();
+        while GetForegroundWindow() != app && start.elapsed() < Duration::from_millis(150) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         if GetForegroundWindow() != app || target(app) != Some(pid) {
             return None;
         }
@@ -292,7 +296,9 @@ pub fn snapshot(handle: isize, pid: u32, title: Option<&str>) -> Option<Menu> {
 
 pub fn invoke(handle: isize, pid: u32, path: Path) {
     std::thread::spawn(move || {
-        with_menu(handle, pid, |s, root| unsafe { s.perform(root, &path) });
+        if with_menu(handle, pid, |s, root| unsafe { s.perform(root, &path) }).is_none() {
+            crate::log!("Claude menu: command unavailable at depth {}", path.len());
+        }
     });
 }
 
