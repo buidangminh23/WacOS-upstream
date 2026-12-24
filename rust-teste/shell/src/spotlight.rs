@@ -5462,11 +5462,15 @@ fn open_with(mode: i32) {
     st.caret_on = true;
     unsafe { SetTimer(st.wnd, T_CARET, 530, None) };
     if st.mode == 1 {
+        AQUECER.store(true, Ordering::Relaxed);
         grade::aquece(); // o resto da lista, antes de alguém rolar até lá
     }
 }
 /// depois de o Shell abrir: os ícones da grade de Apps ficam prontos antes do primeiro clique
 pub fn warm() {
+    if shell::setting("apps_icones_prontos", "0") != "1" {
+        return;
+    }
     AQUECER.store(true, Ordering::Relaxed);
     grade::aquece();
 }
