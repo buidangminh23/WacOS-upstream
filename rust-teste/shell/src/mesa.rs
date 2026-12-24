@@ -2049,10 +2049,80 @@ pub fn toggle_hidden() {
     shell::set_setting("mesa_ocultos", if show_hidden() { "0" } else { "1" });
     reload();
 }
+static PASTAS_VISTAS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const ATRIBUTOS_DA_MESA: u32 = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0 | FILE_ATTRIBUTE_DIRECTORY.0;
+pub fn assinatura_entradas(mut entradas: Vec<(usize, String, u32, u64)>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    entradas.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for (pasta, nome, atributos, mtime) in &entradas {
+        (pasta, nome, atributos & ATRIBUTOS_DA_MESA, mtime).hash(&mut h);
+    }
+    h.finish() | 1
+}
+fn assinatura_pastas() -> u64 {
+    use std::os::windows::fs::MetadataExt;
+    let st = s();
+    let mut entradas = Vec::new();
+    for (i, dir) in [&st.user_desk, &st.public_desk].into_iter().enumerate() {
+        if dir.is_empty() {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        for e in rd.flatten() {
+            let Ok(md) = e.metadata() else { continue };
+            entradas.push((i, e.file_name().to_string_lossy().into_owned(), md.file_attributes(), md.last_write_time()));
+        }
+    }
+    assinatura_entradas(entradas)
+}
+fn reload_se_mudou() {
+    let agora = assinatura_pastas();
+    if PASTAS_VISTAS.load(Ordering::Relaxed) == agora && !DISCOS_SUJO.load(Ordering::Relaxed) && s().rename_after.is_empty() {
+        return;
+    }
+    reload();
+}
+#[cfg(test)]
+mod assinatura_tests {
+    use super::*;
+
+    fn base() -> Vec<(usize, String, u32, u64)> {
+        vec![(0, "a.lnk".into(), 0x20, 100), (0, "Pasta".into(), 0x10, 200), (1, "b.lnk".into(), 0x20, 300)]
+    }
+
+    #[test]
+    fn ignora_ordem_e_atributos_de_sincronizacao() {
+        let mut outra = base();
+        outra.reverse();
+        outra[0].2 |= 0x0040_0000 | 0x0008_0000;
+        assert_eq!(assinatura_entradas(base()), assinatura_entradas(outra));
+    }
+
+    #[test]
+    fn muda_com_nome_data_oculto_ou_pasta() {
+        let a = assinatura_entradas(base());
+        let mut renomeado = base();
+        renomeado[0].1 = "c.lnk".into();
+        let mut gravado = base();
+        gravado[0].3 = 101;
+        let mut oculto = base();
+        oculto[0].2 |= FILE_ATTRIBUTE_HIDDEN.0;
+        let mut movido = base();
+        movido[0].0 = 1;
+        let mut a_mais = base();
+        a_mais.push((0, "novo.txt".into(), 0x20, 1));
+        for outra in [renomeado, gravado, oculto, movido, a_mais] {
+            assert_ne!(a, assinatura_entradas(outra));
+        }
+        assert_ne!(assinatura_entradas(Vec::new()), 0);
+    }
+}
 fn reload() {
     if primary().is_none() {
         return;
     }
+    PASTAS_VISTAS.store(assinatura_pastas(), Ordering::Relaxed);
     ler_medidas();
     let st = s();
     let show_hid = show_hidden();
@@ -4872,7 +4942,7 @@ unsafe fn reload_logo(h: HWND) {
         RELEU_AT.store(now, Ordering::Relaxed);
         let _ = KillTimer(h, 2);
         if desk_exists() {
-            reload();
+            reload_se_mudou();
         }
     } else {
         SetTimer(h, 2, 100, None);
@@ -4888,7 +4958,7 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LR
                     let _ = KillTimer(h, 2);
                     RELEU_AT.store(GetTickCount(), Ordering::Relaxed);
                     if desk_exists() {
-                        reload();
+                        reload_se_mudou();
                     }
                 }
                 7 => {
@@ -4924,6 +4994,7 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LR
                 // o Lixo cheio/vazio manda UPDATEIMAGE a cada exclusão: apagar os ícones fazia a mesa inteira sumir por um
                 // instante até eles voltarem. Os antigos ficam na tela até os novos chegarem
                 renova_icones();
+                PASTAS_VISTAS.store(0, Ordering::Relaxed);
             }
             reload_logo(h);
             return LRESULT(0);
