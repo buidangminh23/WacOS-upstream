@@ -4690,6 +4690,23 @@ fn wall_key(wl: &Wall) -> String {
     let mt = std::fs::metadata(&wl.path).and_then(|m| m.modified()).map(|t| format!("{t:?}")).unwrap_or_default();
     format!("{}|{}|{}|{mt}|{}", wl.path, wl.style, wl.tile, papel_monitores_key())
 }
+fn wall_key_fora_da_interface() -> Option<String> {
+    static PRONTA: Mutex<Option<String>> = Mutex::new(None);
+    static PEDIDO: std::sync::OnceLock<std::sync::mpsc::SyncSender<()>> = std::sync::OnceLock::new();
+    let pedido = PEDIDO.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let _ = std::thread::Builder::new().name("mesa-papel".into()).spawn(move || {
+            while rx.recv().is_ok() {
+                let key = wall_key(&read_wall());
+                *PRONTA.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+            }
+        });
+        tx
+    });
+    let pronta = PRONTA.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let _ = pedido.try_send(());
+    pronta
+}
 /// máquina de estados, a cada 500 ms
 /// PR #293: a cerca do PecoFence ficava coberta pela nossa mesa. Com pecofence_compat=1 (e o Explorador no fundo), uma
 /// cerca visível atrás da nossa mesa faz o Explorador dar a mesa até o PecoFence sair. Dock e barra seguem do WacOS.
@@ -4781,13 +4798,14 @@ fn tick() {
     if !workspace_transition_deferred() && desk_exists() && now.wrapping_sub(st.last_wall_check) > 1000 {
         // papel de parede trocado sem aviso (o Ajustes troca pelo Explorador): confere o registro
         st.last_wall_check = now;
-        let key = wall_key(&read_wall());
-        if st.last_wall.is_empty() {
-            st.last_wall = key;
-        } else if key != st.last_wall {
-            st.last_wall = key;
-            log!("mesa: papel de parede mudou; recarregando");
-            load_wallpapers();
+        if let Some(key) = wall_key_fora_da_interface() {
+            if st.last_wall.is_empty() {
+                st.last_wall = key;
+            } else if key != st.last_wall {
+                st.last_wall = key;
+                log!("mesa: papel de parede mudou; recarregando");
+                load_wallpapers();
+            }
         }
     }
     if UWP_WANT.load(Ordering::Relaxed) {
