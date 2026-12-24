@@ -226,6 +226,7 @@ pub struct Surface {
     pub scale: f32,
     /// modo foto: onde a janela estaria (px de tela)
     pub foto_pos: (f32, f32),
+    pub software: bool,
 }
 pub fn begin(s: &mut Surface, w: i32, h: i32, scale: f32) -> Option<ID2D1RenderTarget> {
     let (w, h) = (w.max(1), h.max(1));
@@ -252,7 +253,8 @@ pub fn begin(s: &mut Surface, w: i32, h: i32, scale: f32) -> Option<ID2D1RenderT
             s.h = h;
         }
         if s.rt.is_none() {
-            let props = D2D1_RENDER_TARGET_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+            let kind = if s.software { D2D1_RENDER_TARGET_TYPE_SOFTWARE } else { D2D1_RENDER_TARGET_TYPE_DEFAULT };
+            let props = D2D1_RENDER_TARGET_PROPERTIES { r#type: kind, pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
             let rt = d2d().CreateDCRenderTarget(&props).ok()?;
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             s.rt = Some(rt);
@@ -306,7 +308,7 @@ pub fn free(s: &mut Surface) {
         }
     }
     let h = s.hwnd;
-    *s = Surface { hwnd: h, ..Default::default() };
+    *s = Surface { hwnd: h, software: s.software, ..Default::default() };
 }
 // ---------------------------------------------------------------------------
 // GPU: um dispositivo para o processo todo; cada janela tem sua swap chain na composição

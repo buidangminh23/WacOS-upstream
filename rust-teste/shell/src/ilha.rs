@@ -10284,6 +10284,7 @@ pub fn create(hi: HINSTANCE) -> bool {
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(def_proc), hInstance: hi, lpszClassName: w!("ShellIlhaArrasto"), ..Default::default() });
         let flags = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
         st.stage.surface.hwnd = CreateWindowExW(flags, w!("ShellIlhaArrasto"), w!(""), WS_POPUP, 0, 0, 1, 1, st.wnd, None, hi, None).unwrap_or_default();
+        st.stage.surface.software = true;
         if !st.stage.surface.hwnd.0.is_null() {
             apps::ours().push(st.stage.surface.hwnd);
         }
