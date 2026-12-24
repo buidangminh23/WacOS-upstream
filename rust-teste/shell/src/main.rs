@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod abrir;
+mod alloc_trace;
 mod bolha; // a dica e o aviso rápido do rust-glass em vidro (Animações líquidas)
 mod previa; // prévia das janelas no Dock (issue #467)
 mod ampliar;
@@ -47,6 +48,7 @@ mod genio;
 mod genio_gpu;
 mod gestos; // três dedos no touchpad (pedido do Discord), gesto_tres_dedos
 mod icns; // .icns do macOS como ícone próprio do Dock
+mod icon_worker;
 mod iconpicker;
 mod ilha;
 mod isla_bridge;
@@ -152,11 +154,18 @@ fn instala_panico() {
     }));
 }
 
+#[global_allocator]
+static GLOBAL: alloc_trace::Tracer = alloc_trace::Tracer;
+
 fn main() {
+    alloc_trace::init();
     instala_panico();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(r) = ajudante::rodar(&args) {
         std::process::exit(r);
+    }
+    if args.iter().any(|a| a == icon_worker::FLAG) {
+        std::process::exit(icon_worker::run());
     }
     if let Some(q) = args.iter().find_map(|a| a.strip_prefix("--teste-indice=")) {
         indice::teste(q); // só lê o indice.db salvo
