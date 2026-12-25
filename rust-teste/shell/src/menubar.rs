@@ -167,6 +167,7 @@ struct St {
     fg: HWND,
     app_name: String,
     titles: Vec<String>,
+    claude_titles: (isize, Vec<String>),
     hmenu: HMENU,
     finder_active: bool,
     tf: Option<IDWriteTextFormat>,
@@ -210,6 +211,7 @@ fn s() -> &'static mut St {
         fg: HWND::default(),
         app_name: "Finder".into(),
         titles: Vec::new(),
+        claude_titles: (0, Vec::new()),
         hmenu: HMENU::default(),
         finder_active: true,
         tf: None,
@@ -2581,10 +2583,11 @@ static WHATSAPP: &[MenuDef] = &[
     MenuDef { title: "Janela", ids: &[] },
     MenuDef { title: "Ajuda", ids: &[] },
 ];
-static ELECTRON: &[MenuDef] = &[
+static CLAUDE: &[MenuDef] = &[
     MenuDef { title: "Arquivo", ids: &[1001, 0, 1003] },
     MenuDef { title: "Editar", ids: &[1010, 5070, 0, 1012, 1013, 1014, 1015] },
     MenuDef { title: "Visualizar", ids: &[5071, 0, 5015, 5016, 5017] },
+    MenuDef { title: "Ir", ids: &[] },
     MenuDef { title: "Janela", ids: &[] },
     MenuDef { title: "Ajuda", ids: &[] },
 ];
@@ -2632,7 +2635,7 @@ fn app_menus(app: Option<&App>) -> Option<&'static [MenuDef]> {
     match n.as_str() {
         "chrome.exe" | "msedge.exe" | "brave.exe" | "vivaldi.exe" => Some(BROWSER),
         "discord.exe" | "discordptb.exe" | "discordcanary.exe" => Some(DISCORD),
-        "claude.exe" => Some(ELECTRON),
+        "claude.exe" => Some(CLAUDE),
         "spotify.exe" => Some(SPOTIFY),
         "code.exe" | "cursor.exe" | "code - insiders.exe" => Some(VSCODE),
         _ if n.contains("whatsapp") => Some(WHATSAPP),
@@ -2642,6 +2645,11 @@ fn app_menus(app: Option<&App>) -> Option<&'static [MenuDef]> {
 fn generic_titles(app: Option<&App>) -> Vec<String> {
     if !s().finder_active {
         if let Some(defs) = app_menus(app) {
+            if std::ptr::eq(defs, CLAUDE) {
+                if s().claude_titles.0 == s().fg.0 as isize {
+                    return s().claude_titles.1.clone();
+                }
+            }
             return defs.iter().map(|d| tr(d.title)).collect();
         }
     }
@@ -3197,6 +3205,112 @@ fn fim_da_troca() {
         devolve_frente();
     }
 }
+const WM_CLAUDE_MENU: u32 = WM_APP + 48;
+struct ClaudeRequest {
+    target: isize,
+    pid: u32,
+    hit: i32,
+    title: Option<String>,
+    menu: Option<crate::claude_menu::Menu>,
+}
+static CLAUDE_RESULT: Mutex<Option<ClaudeRequest>> = Mutex::new(None);
+struct CachedClaudeMenu {
+    created: std::time::Instant,
+    target: isize,
+    pid: u32,
+    title: Option<String>,
+    menu: crate::claude_menu::Menu,
+}
+
+static CLAUDE_CACHE: Mutex<Vec<CachedClaudeMenu>> = Mutex::new(Vec::new());
+
+fn clear_claude_cache() {
+    CLAUDE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn cached_claude_menu(hit: i32, title: &Option<String>) -> Option<ClaudeRequest> {
+    let window = s().fg;
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)); }
+    let mut cache = CLAUDE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|entry| entry.target == window.0 as isize && entry.pid == pid && entry.created.elapsed().as_secs() < 8);
+    let entry = cache.iter().rev().find(|entry| entry.title.is_none() || entry.title == *title)?;
+    Some(ClaudeRequest { target: entry.target, pid, hit, title: title.clone(), menu: Some(entry.menu.clone()) })
+}
+
+fn load_claude_menu(hit: i32, title: Option<String>) {
+    if let Some(request) = cached_claude_menu(hit, &title) {
+        show_claude_menu(request);
+        return;
+    }
+    if LENDO_MENU.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    fim_da_troca();
+    let (target, bar) = (s().fg.0 as isize, cur().0 as isize);
+    std::thread::spawn(move || unsafe {
+        let pid = crate::claude_menu::target(HWND(target as *mut _)).unwrap_or_default();
+        let menu = (pid != 0).then(|| crate::claude_menu::snapshot(target, pid, title.as_deref())).flatten();
+        if let Some(snapshot) = menu.as_ref().filter(|m| m.complete) {
+            let mut cache = CLAUDE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            cache.retain(|entry| title.is_some() && entry.target == target && entry.pid == pid && entry.title != title);
+            cache.push(CachedClaudeMenu { created: std::time::Instant::now(), target, pid, title: title.clone(), menu: snapshot.clone() });
+        }
+        *CLAUDE_RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(ClaudeRequest { target, pid, hit, title, menu });
+        if PostMessageW(HWND(bar as *mut _), WM_CLAUDE_MENU, WPARAM(0), LPARAM(0)).is_err() {
+            CLAUDE_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take();
+            LENDO_MENU.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+fn claude_fallback_title(index: usize, title: &str) -> String {
+    if CLAUDE.iter().any(|d| tr(d.title) == title) {
+        return title.to_owned();
+    }
+    CLAUDE.get(index).map_or_else(|| title.to_owned(), |d| tr(d.title))
+}
+
+fn show_claude_menu(request: ClaudeRequest) {
+    let ClaudeRequest { target, pid, hit, title, menu } = request;
+    let window = HWND(target as *mut _);
+    let foreground = unsafe { GetForegroundWindow() };
+    let owned_dialog = unsafe { GetAncestor(foreground, GA_ROOTOWNER) } == window;
+    if s().fg != window || !(foreground == window || owned_dialog || (s().trocando && foreground == s().owner)) || ctxmenu::is_open() {
+        return;
+    }
+    let Some(h) = bs().hits.get(hit as usize).copied() else { return };
+    match title.as_ref() {
+        Some(t) if h.kind == Kind::Menu && s().titles.get(h.index as usize) == Some(t) => {}
+        None if h.kind == Kind::App => {}
+        _ => return,
+    }
+    let mut menu = menu.unwrap_or_default();
+    let full = !menu.titles.is_empty() && menu.items.iter().map(|i| &i.label).eq(menu.titles.iter());
+    if !menu.titles.is_empty() {
+        s().claude_titles = (target, menu.titles.clone());
+    }
+    if let Some(t) = title {
+        if menu.items.is_empty() || (full && !menu.select_group(&t)) {
+            menu.items = generic_menu(&claude_fallback_title(h.index as usize, &t), active_app().as_deref());
+        }
+    } else {
+        if !menu.items.is_empty() {
+            menu.items.push(sep());
+        }
+        menu.items.extend(app_menu(active_app().as_deref()));
+    }
+    let id = show_at(hit, &menu.items);
+    if id != 0 {
+        clear_claude_cache();
+    }
+    if let Some(path) = menu.action(id) {
+        crate::claude_menu::invoke(target, pid, path);
+    } else if id != 0 {
+        run(id, active_app());
+    }
+}
+
 fn click(p: Ponto, right: bool) {
     let achado = bs().hits.iter().position(|h| p.x >= h.r.left && p.x < h.r.right);
     // PR #552 (Enesuygurs): clicar na barra fecha os painéis abertos pelos outros botões (Som, Central de Controle,
@@ -3234,6 +3348,13 @@ fn click(p: Ponto, right: bool) {
     }
     s().closed_hit = -1;
     let h = bs().hits[hit as usize];
+    if matches!(h.kind, Kind::App | Kind::Menu) && s().hmenu.0.is_null() && !s().finder_active
+        && app_menus(active_app().as_deref()).is_some_and(|defs| std::ptr::eq(defs, CLAUDE))
+    {
+        let title = if h.kind == Kind::Menu { s().titles.get(h.index as usize).cloned() } else { None };
+        load_claude_menu(hit, title);
+        return;
+    }
     let sc = ui::scale(cur());
     let mut wr = RECT::default();
     unsafe {
@@ -3978,6 +4099,17 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             displays();
             return LRESULT(0);
         }
+        WM_CLAUDE_MENU => {
+            let request = CLAUDE_RESULT.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(request) = request {
+                LENDO_MENU.store(false, Ordering::SeqCst);
+                let keep = s().cur;
+                s().cur = h;
+                show_claude_menu(request);
+                s().cur = keep;
+            }
+            return LRESULT(0);
+        }
         WM_BARMENU => {
             // menu do app lido pela thread auxiliar (issue #115)
             let r = Box::from_raw(l.0 as *mut MenuLido);
@@ -4720,6 +4852,7 @@ pub fn update() {
                 s().finder_active = true;
                 s().fg = HWND::default();
             } else if fg != s().fg && !IsIconic(fg).as_bool() && !janela_fantasma(fg) {
+                clear_claude_cache();
                 // uma janela minimizada nunca é o app ativo: o Windows pode dar o foco a uma por um instante
                 // quando uma janela nossa se esconde (Launchpad fecha sem devolver o foco à mesa) e a barra
                 // piscava o nome dela (bug 3)
