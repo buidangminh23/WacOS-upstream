@@ -203,7 +203,11 @@ pub fn normalized_number(n: &str, group: char) -> Option<String> {
     let whole = n[..decimal.unwrap_or(n.len())].trim_start_matches(['-', '+']);
     if let Some(i) = whole.find(['.', ',']) {
         let mark = whole.as_bytes()[i] as char;
-        if !(1..=3).contains(&i) || whole[i + 1..].split(mark).any(|chunk| chunk.len() != 3 || !chunk.bytes().all(|b| b.is_ascii_digit())) {
+        let chunks: Vec<&str> = whole[i + 1..].split(mark).collect();
+        let digits = chunks.iter().all(|chunk| chunk.bytes().all(|b| b.is_ascii_digit()));
+        let thousands = chunks.iter().all(|chunk| chunk.len() == 3);
+        let lakhs = i <= 2 && chunks.split_last().is_some_and(|(last, rest)| last.len() == 3 && rest.iter().all(|chunk| chunk.len() == 2));
+        if !(1..=3).contains(&i) || !digits || !(thousands || lakhs) {
             return None;
         }
     }
@@ -495,6 +499,15 @@ mod tests {
         }
         for value in ["0:00", "60:00", "1:60:00", "1:00:60", "24:00:01", "1::3", "2:+1", "1:2:3:4", "4294967295:01:00"] {
             assert_eq!(timer_frase(&format!("timer {value}")), None, "{value}");
+        }
+    }
+    #[test]
+    fn grouped_numbers_accept_thousands_and_lakhs_only() {
+        for (text, expected) in [("1,234,567", "1234567"), ("12,34,567", "1234567"), ("1,23,456.5", "123456.5"), ("1,234", "1234")] {
+            assert_eq!(normalized_number(text, ',').as_deref(), Some(expected), "{text}");
+        }
+        for text in ["1,23,45", "123,45,678", "12,3,456"] {
+            assert_eq!(normalized_number(text, ','), None, "{text}");
         }
     }
     #[test]

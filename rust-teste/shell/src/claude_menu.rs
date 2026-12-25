@@ -14,6 +14,7 @@ type Path = Vec<String>;
 pub struct Menu {
     pub items: Vec<Item>,
     pub titles: Vec<String>,
+    pub complete: bool,
     paths: Vec<Path>,
 }
 
@@ -76,6 +77,7 @@ struct Session {
     uia: IUIAutomation,
     deadline: Instant,
     opened: bool,
+    truncated: bool,
 }
 
 impl Drop for Session {
@@ -147,8 +149,8 @@ impl Session {
             .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
             .ok()?;
         let _scope = Expansion::begin(self.app)?;
-        pattern.Expand().ok()?;
         self.opened = true;
+        pattern.Expand().ok()?;
         let start = Instant::now();
         while self.active() && start.elapsed() < Duration::from_millis(500) {
             if let Some(menu) = self.popup(name) {
@@ -199,9 +201,9 @@ impl Session {
                 .unwrap_or(false);
             if nested {
                 let entries = if enabled {
-                    self.expand(&child, &name)
-                        .and_then(|sub| self.read(&sub, &next, result))
-                        .unwrap_or_default()
+                    let read = self.expand(&child, &name).and_then(|sub| self.read(&sub, &next, result));
+                    self.truncated |= read.is_none();
+                    read.unwrap_or_default()
                 } else {
                     Vec::new()
                 };
@@ -274,6 +276,7 @@ fn with_menu<T>(handle: isize, pid: u32, work: impl FnOnce(&mut Session, Element
                 uia,
                 deadline: Instant::now() + Duration::from_secs(3),
                 opened: false,
+                truncated: false,
             };
             if s.popup("").is_some() {
                 return None;
@@ -309,6 +312,7 @@ pub fn snapshot(handle: isize, pid: u32, title: Option<&str>) -> Option<Menu> {
         } else {
             s.read(&root, &[], &mut menu)?
         };
+        menu.complete = !s.truncated;
         (!menu.items.is_empty()).then_some(menu)
     })
 }

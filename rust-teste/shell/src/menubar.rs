@@ -2649,7 +2649,6 @@ fn generic_titles(app: Option<&App>) -> Vec<String> {
                 if s().claude_titles.0 == s().fg.0 as isize {
                     return s().claude_titles.1.clone();
                 }
-                return ["File", "Edit", "View", "Go", "Window", "Help"].map(String::from).to_vec();
             }
             return defs.iter().map(|d| tr(d.title)).collect();
         }
@@ -3252,7 +3251,7 @@ fn load_claude_menu(hit: i32, title: Option<String>) {
     std::thread::spawn(move || unsafe {
         let pid = crate::claude_menu::target(HWND(target as *mut _)).unwrap_or_default();
         let menu = (pid != 0).then(|| crate::claude_menu::snapshot(target, pid, title.as_deref())).flatten();
-        if let Some(snapshot) = menu.as_ref() {
+        if let Some(snapshot) = menu.as_ref().filter(|m| m.complete) {
             let mut cache = CLAUDE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             cache.retain(|entry| title.is_some() && entry.target == target && entry.pid == pid && entry.title != title);
             cache.push(CachedClaudeMenu { created: std::time::Instant::now(), target, pid, title: title.clone(), menu: snapshot.clone() });
@@ -3265,11 +3264,19 @@ fn load_claude_menu(hit: i32, title: Option<String>) {
     });
 }
 
+fn claude_fallback_title(index: usize, title: &str) -> String {
+    if CLAUDE.iter().any(|d| tr(d.title) == title) {
+        return title.to_owned();
+    }
+    CLAUDE.get(index).map_or_else(|| title.to_owned(), |d| tr(d.title))
+}
+
 fn show_claude_menu(request: ClaudeRequest) {
     let ClaudeRequest { target, pid, hit, title, menu } = request;
     let window = HWND(target as *mut _);
     let foreground = unsafe { GetForegroundWindow() };
-    if s().fg != window || !(foreground == window || (s().trocando && foreground == s().owner)) || ctxmenu::is_open() {
+    let owned_dialog = unsafe { GetAncestor(foreground, GA_ROOTOWNER) } == window;
+    if s().fg != window || !(foreground == window || owned_dialog || (s().trocando && foreground == s().owner)) || ctxmenu::is_open() {
         return;
     }
     let Some(h) = bs().hits.get(hit as usize).copied() else { return };
@@ -3285,7 +3292,7 @@ fn show_claude_menu(request: ClaudeRequest) {
     }
     if let Some(t) = title {
         if menu.items.is_empty() || (full && !menu.select_group(&t)) {
-            menu.items = generic_menu(&t, active_app().as_deref());
+            menu.items = generic_menu(&claude_fallback_title(h.index as usize, &t), active_app().as_deref());
         }
     } else {
         if !menu.items.is_empty() {
