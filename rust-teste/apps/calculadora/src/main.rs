@@ -1660,6 +1660,9 @@ fn std_press(id: i32) {
             if b.k == TK::Neg {
                 if id != K_SUB {
                     t.pop();
+                    if let Some(previous) = t.last_mut().filter(|p| p.k == TK::Op) {
+                        previous.s = op.into();
+                    }
                 }
                 return;
             }
@@ -2903,16 +2906,27 @@ fn char_key(c: char) -> i32 {
     }
 }
 fn pasted_chars(t: &str, decimal: char, group: char) -> Option<Vec<char>> {
+    let is_mark = |c: char| matches!(c, '.' | ',');
     let mut chars = t.chars().take(200).peekable();
     let mut result = Vec::new();
     while let Some(c) = chars.next() {
-        if !c.is_ascii_digit() && !matches!(c, '.' | ',') {
-            result.push(c);
+        let starts_number = c.is_ascii_digit() || (is_mark(c) && chars.peek().is_some_and(|n| n.is_ascii_digit()));
+        if !starts_number {
+            if !is_mark(c) {
+                result.push(c);
+            }
             continue;
         }
         let mut number = String::from(c);
-        while chars.peek().is_some_and(|c| c.is_ascii_digit() || matches!(c, '.' | ',')) {
-            number.push(chars.next()?);
+        while let Some(&next) = chars.peek() {
+            let mut ahead = chars.clone();
+            ahead.next();
+            let joins = next.is_ascii_digit() || (is_mark(next) && ahead.peek().is_some_and(|n| n.is_ascii_digit() || is_mark(*n)));
+            if !joins {
+                break;
+            }
+            number.push(next);
+            chars.next();
         }
         let normalized = unidades::normalized_number(&number, group)?;
         result.extend(normalized.chars().map(|c| if c == '.' { decimal } else { c }));
@@ -3816,6 +3830,23 @@ mod testes {
             assert!((func_in_units("!", x, false) / expected - 1.0).abs() < 1e-12);
         }
         assert!(func_in_units("!", 171.0, false).is_infinite());
+    }
+    #[test]
+    fn operator_after_unary_minus_replaces_the_pending_operator() {
+        assert_eq!(calc("5*-+2="), 7.0);
+        assert_eq!(calc("5+-*2="), 10.0);
+        assert_eq!(calc("8/-/2="), 4.0);
+        assert_eq!(calc("5*-2="), -10.0);
+    }
+    #[test]
+    fn pasted_punctuation_is_not_part_of_a_number() {
+        let pasted = |t: &str| pasted_chars(t, '.', ',').map(|c| c.into_iter().collect::<String>());
+        assert_eq!(pasted("Total, 500").as_deref(), Some("Total 500"));
+        assert_eq!(pasted("1,234.56, paid").as_deref(), Some("1234.56 paid"));
+        assert_eq!(pasted("12,34,567").as_deref(), Some("1234567"));
+        assert_eq!(pasted(".5+2.").as_deref(), Some(".5+2"));
+        assert_eq!(pasted("1,23,45"), None);
+        assert_eq!(pasted("1..2"), None);
     }
     #[test]
     fn contas() {
