@@ -5463,11 +5463,28 @@ mod dock_physics_tests {
         assert!((mag_curve_with(0.25, true) - mag_falloff(0.25)).abs() < 1e-6);
     }
 
+    fn liquid_peak_phase() -> Option<f64> {
+        (comum::liquido::ligado() && !anim::reduce_motion())
+            .then(|| (comum::liquido::Tuning::BOUNCY.damping as f64).acos() / std::f64::consts::PI)
+    }
+
+    fn expected_hop(phase: f64) -> f32 {
+        let Some(peak) = liquid_peak_phase() else {
+            return (1.0 - (2.0 * phase - 1.0).powi(2)) as f32;
+        };
+        let angle = std::f64::consts::PI * phase;
+        let peak_angle = std::f64::consts::PI * peak;
+        let decay = ((peak_angle - angle) / peak_angle.tan()).exp();
+        (decay * angle.sin() / peak_angle.sin()) as f32
+    }
+
     #[test]
     fn bounce_hop_never_wraps_negative_elapsed_time() {
         assert_eq!(bounce_hop(-15.0, HOP_MS), 0.0);
         assert_eq!(bounce_hop(0.0, HOP_MS), 0.0);
-        assert!((bounce_hop(HOP_MS * 0.5, HOP_MS) - 1.0).abs() < 1e-6);
+        assert!((bounce_hop(HOP_MS * liquid_peak_phase().unwrap_or(0.5), HOP_MS) - 1.0).abs() < 1e-6);
+        assert!((bounce_hop(HOP_MS * 0.5, HOP_MS) - expected_hop(0.5)).abs() < 1e-6);
+        assert_eq!(bounce_hop(HOP_MS, HOP_MS), 0.0);
     }
 
     #[test]
@@ -5479,11 +5496,13 @@ mod dock_physics_tests {
         let at_1800 = 1000.0 + 1800.0;
         assert!(bounce_animating_at(std::slice::from_ref(&app), at_1800, true, false, &tail, &nudge));
         let dy_1800 = bounce_offset_with(&app, at_1800, 54.0, true, false, &mut tail, &mut nudge);
-        assert!(dy_1800 < -5.0, "expected mid-hop at 1800 ms, got {dy_1800}");
+        let expected = -54.0 * 0.65 * expected_hop((1800.0 % HOP_MS) / HOP_MS);
+        assert!((dy_1800 - expected).abs() < 1e-4, "expected {expected} at 1800 ms, got {dy_1800}");
 
         let at_1855 = 1000.0 + 1855.0;
         assert!(bounce_animating_at(std::slice::from_ref(&app), at_1855, true, false, &tail, &nudge));
-        let _ = bounce_offset_with(&app, at_1855, 54.0, true, false, &mut tail, &mut nudge);
+        let dy_1855 = bounce_offset_with(&app, at_1855, 54.0, true, false, &mut tail, &mut nudge);
+        assert!(dy_1855 > dy_1800 && dy_1855 < 0.0);
 
         let at_1860 = 1000.0 + ATTENTION_BOUNCE_MS;
         assert!(!bounce_animating_at(std::slice::from_ref(&app), at_1860, true, false, &tail, &nudge));
@@ -5499,7 +5518,7 @@ mod dock_physics_tests {
         let mut tail = HashMap::new();
         let mut nudge = HashMap::new();
 
-        let peak = 500.0 + HOP_MS * 0.5;
+        let peak = 500.0 + HOP_MS * liquid_peak_phase().unwrap_or(0.5);
         let dy_peak = bounce_offset_with(&app, peak, 54.0, true, false, &mut tail, &mut nudge);
         assert!((dy_peak + 27.0).abs() < 1e-4);
 
@@ -5507,7 +5526,8 @@ mod dock_physics_tests {
         let falling = 500.0 + HOP_MS * 0.75;
         assert!(bounce_animating_at(std::slice::from_ref(&app), falling, true, false, &tail, &mut nudge));
         let dy_fall = bounce_offset_with(&app, falling, 54.0, true, false, &mut tail, &mut nudge);
-        assert!(dy_fall < -10.0 && dy_fall > dy_peak);
+        assert!((dy_fall + 27.0 * expected_hop(0.75)).abs() < 1e-4);
+        assert!(dy_fall < 0.0 && dy_fall > dy_peak);
 
         let landed = 500.0 + HOP_MS;
         assert!(!bounce_animating_at(std::slice::from_ref(&app), landed, true, false, &tail, &nudge));
