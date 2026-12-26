@@ -2038,7 +2038,7 @@ fn fontes_do_icone(nome: &str) -> Vec<(String, i32)> {
     v
 }
 /// o ícone escolhido num atalho (com as variáveis de ambiente expandidas) e o programa que ele abre
-fn icone_do_atalho(lnk: &str) -> (Option<(String, i32)>, Option<String>) {
+pub(crate) fn icone_do_atalho(lnk: &str) -> (Option<(String, i32)>, Option<String>) {
     unsafe {
         let Ok(sl) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return (None, None) };
         let Ok(pf) = sl.cast::<IPersistFile>() else { return (None, None) };
@@ -2422,8 +2422,7 @@ pub fn mac_folder_image(path: &str, px: i32) -> Option<Img> {
     }
     Some(i)
 }
-/// ícone de documento do Mac para arquivo sem miniatura (comum\docicone.h): folha com o canto dobrado e o tipo
-pub fn doc_pixels(name: &str, px: i32) -> Option<Img> {
+fn icon_canvas(px: i32) -> Option<(IWICBitmap, ID2D1Factory, IDWriteFactory, ID2D1RenderTarget)> {
     if px < 8 {
         return None;
     }
@@ -2434,6 +2433,44 @@ pub fn doc_pixels(name: &str, px: i32) -> Option<Img> {
         let bmp = wic.CreateBitmap(px as u32, px as u32, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).ok()?;
         let props = D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE, pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
         let rt = f.CreateWicBitmapRenderTarget(&bmp, &props).ok()?;
+        Some((bmp, f, dwf, rt))
+    }
+}
+fn finish_icon(bmp: &IWICBitmap, rt: &ID2D1RenderTarget, px: i32) -> Option<Img> {
+    unsafe {
+        rt.EndDraw(None, None).ok()?;
+        let mut v = vec![0u8; (px * px * 4) as usize];
+        bmp.CopyPixels(std::ptr::null(), (px * 4) as u32, &mut v).ok()?;
+        Some(Img { w: px as u32, h: px as u32, px: v })
+    }
+}
+pub fn app_initial(name: &str, exe: &str, px: i32) -> Option<Img> {
+    let px = px.clamp(128, 256);
+    let file = exe.rsplit(['\\', '/']).next().unwrap_or_default();
+    let label = name.chars().chain(file.chars()).find(|c| c.is_alphanumeric()).unwrap_or('?').to_uppercase().take(1).collect::<String>();
+    let palette = [(0.16, 0.39, 0.78), (0.42, 0.31, 0.75), (0.05, 0.48, 0.49), (0.27, 0.35, 0.49), (0.67, 0.23, 0.42)];
+    let index = exe.bytes().fold(0usize, |v, b| (v * 31 + b as usize) % palette.len());
+    let (r, g, b) = palette[index];
+    let (bmp, _, dwf, rt) = icon_canvas(px)?;
+    let s = px as f32;
+    let bounds = rf(0.0, 0.0, s, s);
+    unsafe {
+        let brush = rt.CreateSolidColorBrush(&col(r, g, b, 1.0), None).ok()?;
+        let tf = cjk::format(&dwf, "Segoe UI", DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, 0.60 * s, "en-us")?;
+        comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER).ok()?;
+        tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER).ok()?;
+        rt.BeginDraw();
+        rt.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
+        rt.FillRoundedRectangle(&comum::rr(bounds, s * 0.23, s * 0.23), &brush);
+        brush.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+        rt.DrawText(&w(&label), &tf, &bounds, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+        finish_icon(&bmp, &rt, px)
+    }
+}
+/// ícone de documento do Mac para arquivo sem miniatura (comum\docicone.h): folha com o canto dobrado e o tipo
+pub fn doc_pixels(name: &str, px: i32) -> Option<Img> {
+    let (bmp, f, dwf, rt) = icon_canvas(px)?;
+    unsafe {
         let br = rt.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 1.0), None).ok()?;
         let s = px as f32;
         let (pw, ph) = (0.74 * s, 0.94 * s);
@@ -2552,10 +2589,7 @@ pub fn doc_pixels(name: &str, px: i32) -> Option<Img> {
                 text(&label, "SF Pro Text", (0.15 * s).max(6.0).round(), DWRITE_FONT_WEIGHT_BOLD, bx);
             }
         }
-        rt.EndDraw(None, None).ok()?;
-        let mut v = vec![0u8; (px * px * 4) as usize];
-        bmp.CopyPixels(std::ptr::null(), (px * 4) as u32, &mut v).ok()?;
-        Some(Img { w: px as u32, h: px as u32, px: v })
+        finish_icon(&bmp, &rt, px)
     }
 }
 /// BGRA pré-multiplicado de um PNG

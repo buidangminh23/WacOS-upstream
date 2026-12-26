@@ -59,6 +59,8 @@ pub struct App {
     pub ih: u32,
     /// BGRA pré-multiplicado
     pub icon: Vec<u8>,
+    pub icon_retry_at: u64,
+    pub icon_retries: u8,
     /// ícone do pacote do Mac (já tem a margem: desenha no tamanho cheio)
     pub mac: bool,
     pub launched_at: f64,
@@ -219,6 +221,9 @@ fn aumid_of_window(h: HWND) -> String {
     unsafe {
         if let Ok(ps) = SHGetPropertyStoreForWindow::<_, IPropertyStore>(h) {
             out = prop_text(&ps, &PKEY_AppUserModel_ID);
+        }
+        if out.is_empty() && is_frame_host(&d.exe) {
+            out = hosted_app_id(h, d.pid).unwrap_or_default();
         }
         if !out.is_empty() {
             if agora - d.desde > 10000 {
@@ -696,7 +701,7 @@ pub fn of_window(h: HWND) -> Option<&'static mut App> {
     if let Some(i) = alternate_pin(list(), &id, &exe, || chrome_window_icon(h)) {
         return list().get_mut(i);
     }
-    if chrome_exe(&exe) {
+    if !can_match_by_exe(&exe) {
         return None; // PR #355: um perfil do Chrome não cai no ícone de outro
     }
     list().iter_mut().find(|a| !a.exe.is_empty() && same_app_exe(&lower(&a.exe), &exe))
@@ -894,6 +899,9 @@ pub fn atalho_desinstalador(parsing: &str) -> bool {
     arq.contains("unins") || arq.contains("uninstall")
 }
 
+fn can_match_by_exe(exe: &str) -> bool {
+    !chrome_exe(exe) && !is_frame_host(exe)
+}
 fn exe_de_um_app(exe_lower: &str) -> bool {
     !exe_lower.is_empty() && !exe_lower.contains("\\windowsapps\\") && !exe_lower.contains("applicationframehost.exe") && !is_shared_browser_exe(exe_lower)
 }
@@ -935,7 +943,7 @@ pub fn refresh() -> bool {
         if !id_fixo {
             if let Some(i) = alternate_pin(list(), &id, &exe, || chrome_window_icon(h)) {
                 pin_aliases.push(std::mem::replace(&mut id, list()[i].id.clone()));
-            } else if !chrome_exe(&exe) {
+            } else if can_match_by_exe(&exe) {
                 if let Some(a) = list().iter().find(|a| {
                     a.id != id && !a.exe.is_empty() && same_app_exe(&lower(&a.exe), &exe)
                         && (!id.starts_with("aumid:") || !a.id.starts_with("aumid:") || (a.pinned && exe_de_um_app(&exe)))
@@ -1002,13 +1010,20 @@ pub fn refresh() -> bool {
             *salvar |= a.pinned;
         }
     };
+    let now = unsafe { GetTickCount64() };
     for a in list().iter_mut() {
         let new_windows = found.get(&a.id).map(Vec::as_slice).unwrap_or_default();
+        let opened = new_windows.iter().any(|w| !a.wins.iter().any(|v| v.hwnd == w.hwnd));
+        if opened {
+            a.icon_retries = 0;
+            a.icon_retry_at = 0;
+        }
         if !a.icon.is_empty()
             && !a.mac
             && (is_iphone_mirror(&a.exe, &a.wins) != is_iphone_mirror(&a.exe, new_windows)
-                || new_windows.iter().any(|w| !a.wins.iter().any(|v| v.hwnd == w.hwnd)))
+                || opened || (!new_windows.is_empty() && a.icon_retry_at != 0 && now >= a.icon_retry_at))
         {
+            a.icon_retry_at = 0;
             a.icon.clear();
             if !dirty_icons.contains(&a.id) {
                 dirty_icons.push(a.id.clone());
@@ -1114,7 +1129,7 @@ pub fn refresh() -> bool {
     // assim que fecha, como antes
     if shell::setting("dock_recentes", "0") == "1" {
         for a in list().iter_mut() {
-            if a.pinned || !a.wins.is_empty() || a.recent || a.launched_at > 0.0 {
+            if a.pinned || !a.wins.is_empty() || a.recent || a.launched_at > 0.0 || is_frame_host(&a.id) {
                 continue;
             }
             recent().retain(|r| r != &a.id);
@@ -1680,6 +1695,7 @@ pub fn ensure_icon(a: &mut App, px: i32) {
     if !a.icon.is_empty() && (a.mac || a.iw.max(a.ih) as i32 >= px) {
         return;
     }
+    let pending_retry = std::mem::take(&mut a.icon_retry_at);
     if chrome_browser(&a.id, &a.exe) && custom_icon(&a.name, &a.exe).is_empty() {
         // PR #355: o ícone do perfil do Chrome (com a foto ou a letra da pessoa)
         let icon = chrome_profile_icon(a);
@@ -1721,6 +1737,19 @@ pub fn ensure_icon(a: &mut App, px: i32) {
     if let Some(mut i) = fallback_icon(a, px) {
         ui::trim_to_square(&mut i);
         (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
+    } else if let Some(i) = ui::app_initial(&a.name, &a.exe, px) {
+        (a.iw, a.ih, a.icon, a.mac) = (i.w, i.h, i.px, false);
+        a.icon_retry_at = pending_retry;
+        schedule_icon_retry(a, unsafe { GetTickCount64() });
+    }
+}
+fn schedule_icon_retry(a: &mut App, now: u64) {
+    if a.wins.is_empty() || a.icon_retry_at != 0 {
+        return;
+    }
+    if let Some(delay) = [600, 2000, 6000].get(a.icon_retries as usize) {
+        a.icon_retry_at = now + delay;
+        a.icon_retries += 1;
     }
 }
 fn lacks_own_icon(path: &str) -> bool {
@@ -1735,20 +1764,34 @@ fn lacks_own_icon(path: &str) -> bool {
 }
 fn window_icon(h: HWND) -> Option<ui::Img> {
     unsafe {
+        let default = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+        let read = |icon: HICON| {
+            if icon.is_invalid() || icon == default {
+                return None;
+            }
+            let image = image_from_hicon(icon)?;
+            let stock = LoadImageW(None, IDI_APPLICATION, IMAGE_ICON, image.w as i32, image.h as i32, LR_SHARED).ok();
+            if stock.and_then(|handle| image_from_hicon(HICON(handle.0))).is_some_and(|d| d.px == image.px)
+                || image_from_hicon(default).is_some_and(|d| d.px == image.px || (image.w < d.w && ui::parecidos(&image, &d)))
+            {
+                return None;
+            }
+            Some(image)
+        };
         for size in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
             let mut result = 0;
             if SendMessageTimeoutW(h, WM_GETICON, WPARAM(size as usize), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, Some(&mut result)).0 == 0 {
                 break;
             }
             if result != 0 {
-                if let Some(i) = image_from_hicon(HICON(result as *mut _)) {
+                if let Some(i) = read(HICON(result as *mut _)) {
                     return Some(i);
                 }
             }
         }
         [GCLP_HICON, GCLP_HICONSM].into_iter().find_map(|index| {
             let icon = GetClassLongPtrW(h, index);
-            if icon == 0 { None } else { image_from_hicon(HICON(icon as *mut _)) }
+            read(HICON(icon as *mut _))
         })
     }
 }
@@ -1764,11 +1807,69 @@ fn package_aumid_of_window(h: HWND) -> String {
         if found { from_w(&buf) } else { String::new() }
     }
 }
+fn is_frame_host(exe: &str) -> bool {
+    base_name(exe).eq_ignore_ascii_case("applicationframehost.exe")
+}
+fn hosted_app_id(frame: HWND, host_pid: u32) -> Option<String> {
+    unsafe extern "system" fn visit(child: HWND, data: LPARAM) -> BOOL {
+        let (host, result) = &mut *(data.0 as *mut (u32, Option<String>));
+        let mut pid = 0;
+        GetWindowThreadProcessId(child, Some(&mut pid));
+        if pid != 0 && pid != *host && shell::class_name(child) == "Windows.UI.Core.CoreWindow" {
+            let id = package_aumid_of_window(child);
+            if id.contains('!') {
+                *result = Some(id);
+                return FALSE;
+            }
+        }
+        TRUE
+    }
+    let mut state = (host_pid, None::<String>);
+    unsafe {
+        let _ = EnumChildWindows(frame, Some(visit), LPARAM(&mut state as *mut _ as isize));
+    }
+    state.1
+}
+fn system_dialog_icon(exe: &str) -> Option<ui::Img> {
+    let stock = match base_name(exe).to_ascii_lowercase().as_str() {
+        "credentialuibroker.exe" => SIID_SHIELD,
+        "pickerhost.exe" => SIID_FOLDEROPEN,
+        _ => return None,
+    };
+    unsafe {
+        let mut dir = [0u16; 260];
+        let len = comum::windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut dir)) as usize;
+        if len == 0 || len >= dir.len() || !exe.eq_ignore_ascii_case(&format!("{}\\{}", from_w(&dir), base_name(exe))) {
+            return None;
+        }
+        let mut info = SHSTOCKICONINFO { cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32, ..Default::default() };
+        SHGetStockIconInfo(stock, SHGSI_ICON, &mut info).ok()?;
+        let img = ui::icone_do_arquivo(&from_w(&info.szPath), info.iIcon).or_else(|| image_from_hicon(info.hIcon));
+        let _ = DestroyIcon(info.hIcon);
+        img
+    }
+}
 fn fallback_icon(a: &App, px: i32) -> Option<ui::Img> {
+    if let Some(img) = system_dialog_icon(&a.exe) {
+        return Some(img);
+    }
     let item = |path: &str| ui::shell_image(path, px, true).or_else(|| ui::shell_image(path, px, false));
-    let own = |path: &str| if path.is_empty() || lacks_own_icon(path) { None } else { item(path) };
+    let own = |path: &str| {
+        if path.is_empty() || lacks_own_icon(path) {
+            return None;
+        }
+        if path.to_ascii_lowercase().ends_with(".lnk") && lacks_own_icon(&a.exe) {
+            let (resource, _) = ui::icone_do_atalho(path);
+            if resource.is_none_or(|(file, _)| file.eq_ignore_ascii_case(&a.exe)) {
+                return None;
+            }
+        }
+        item(path)
+    };
     let packaged = || {
-        a.wins.iter().map(|w| package_aumid_of_window(w.hwnd)).find(|id| id.contains('!')).and_then(|id| {
+        a.wins.iter().find_map(|w| {
+            let id = package_aumid_of_window(w.hwnd);
+            if !id.contains('!') { return None; }
             let target = format!("shell:AppsFolder\\{id}");
             if target.eq_ignore_ascii_case(&a.launch) { None } else { item(&target) }
         })
@@ -1776,9 +1877,8 @@ fn fallback_icon(a: &App, px: i32) -> Option<ui::Img> {
     own(&a.launch)
         .or_else(|| if app_da_web(&a.id, &a.exe) { a.wins.iter().find_map(|w| crate::espacos::icon_px(w.hwnd)) } else { None })
         .or_else(packaged)
-        .or_else(|| own(&a.exe))
+        .or_else(|| if a.launch.eq_ignore_ascii_case(&a.exe) { None } else { own(&a.exe) })
         .or_else(|| a.wins.iter().find_map(|w| window_icon(w.hwnd)))
-        .or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true) })
 }
 fn is_iphone_mirror(exe: &str, windows: &[AppWin]) -> bool {
     base_name(exe).eq_ignore_ascii_case("pythonw.exe")
@@ -2954,6 +3054,83 @@ pub fn show_in_finder(a: &App) {
 #[cfg(test)]
 mod dock_match_tests {
     use super::*;
+
+    #[test]
+    fn a_shared_frame_never_identifies_an_app_by_executable_alone() {
+        assert!(!can_match_by_exe(r"c:\windows\system32\applicationframehost.exe"));
+        assert!(!can_match_by_exe("ApplicationFrameHost.exe"));
+        assert!(can_match_by_exe(r"c:\tools\myapp.exe"));
+    }
+
+    #[test]
+    fn icon_retries_are_bounded_and_resizing_keeps_the_deadline() {
+        let mut app = App::default();
+        schedule_icon_retry(&mut app, 100);
+        assert_eq!(app.icon_retry_at, 0);
+        app.wins.push(AppWin::default());
+        for delay in [600, 2000, 6000] {
+            schedule_icon_retry(&mut app, 100);
+            schedule_icon_retry(&mut app, 120);
+            assert_eq!(std::mem::take(&mut app.icon_retry_at), 100 + delay);
+        }
+        schedule_icon_retry(&mut app, 10000);
+        assert_eq!(app.icon_retry_at, 0);
+    }
+
+    #[test]
+    fn system_dialogs_get_distinct_icons_only_from_the_system_directory() {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let system = format!(r"{}\System32", std::env::var("SystemRoot").unwrap());
+            let mut icons = Vec::new();
+            for file in ["CredentialUIBroker.exe", "PickerHost.exe"] {
+                assert!(system_dialog_icon(&format!(r"C:\Temp\{file}")).is_none());
+                let exe = format!(r"{system}\{file}");
+                let app = App { exe: lower(&exe), launch: exe.clone(), ..Default::default() };
+                let image = fallback_icon(&app, 96).unwrap();
+                assert!(image.px.chunks_exact(4).any(|p| p[3] > 128));
+                assert_eq!(app.launch, exe);
+                icons.push(image.px);
+            }
+            assert_ne!(icons[0], icons[1]);
+            CoUninitialize();
+        }
+    }
+
+    #[test]
+    fn a_default_window_icon_does_not_hide_a_late_or_small_app_icon() {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let default = LoadIconW(None, IDI_APPLICATION).unwrap();
+            let real = LoadIconW(None, IDI_INFORMATION).unwrap();
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Late icon"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, None, None).unwrap();
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(default.0 as isize));
+            let exe = r"c:\windows\system32\where.exe";
+            let app = App { exe: exe.into(), launch: exe.into(), wins: vec![AppWin { hwnd, ..Default::default() }], ..Default::default() };
+            let first = fallback_icon(&app, 64);
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(real.0 as isize));
+            let second = fallback_icon(&app, 64);
+            let expected = image_from_hicon(real).unwrap();
+            DestroyWindow(hwnd).unwrap();
+            CoUninitialize();
+            assert!(first.is_none());
+            assert_eq!(second.unwrap().px, expected.px);
+        }
+    }
+
+    #[test]
+    fn missing_icons_have_distinct_initials_and_transparent_corners() {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let a = ui::app_initial("Alpha", "host.exe", 128).unwrap();
+            let b = ui::app_initial("Beta", "host.exe", 128).unwrap();
+            assert_eq!(a.px[3], 0);
+            assert_ne!(a.px, b.px);
+            assert!(a.px.chunks_exact(4).any(|p| p.iter().all(|&v| v > 240)));
+            assert!(ui::doc_pixels("sample.pdf", 64).is_some());
+            CoUninitialize();
+        }
+    }
 
     #[test]
     fn iphone_mirror_icon_does_not_apply_to_other_python_windows() {
