@@ -21,34 +21,38 @@ pub struct InstantAnswer {
     pub detail: String,
 }
 
-/// Folds Portuguese/Latin accents and lowercases for accent-insensitive matching.
 pub fn fold(t: &str) -> String {
-    const FROM: &str = "áàâãäéèêëíìîïóòôõöúùûüçñşğı";
-    const TO: &str = "aaaaaeeeeiiiiooooouuuucnsgi";
-    t.to_lowercase()
-        .chars()
-        .filter(|&c| c != '\u{307}') // "İ" em minúscula vira "i" + ponto combinante
-        .map(|c| match FROM.chars().position(|f| f == c) {
-            Some(i) => TO.chars().nth(i).unwrap(),
-            None => c,
-        })
-        .collect()
+    t.to_lowercase().chars().filter(|c| !is_combining_mark(*c)).map(fold_char).collect()
 }
 
+fn is_combining_mark(c: char) -> bool {
+    ('\u{0300}'..='\u{036F}').contains(&c)
+}
+
+const FOLD_GROUPS: [(char, &str); 16] = [
+    ('a', "àáâãäåāăąạảấầẩẫậắằẳẵặ"),
+    ('e', "èéêëēĕėęěẹẻẽếềểễệ"),
+    ('i', "ìíîïĩīĭįıỉị"),
+    ('o', "òóôõöøōŏőơọỏốồổỗộớờởỡợ"),
+    ('u', "ùúûüũūŭůűųưụủứừửữự"),
+    ('y', "ýÿỳỵỷỹ"),
+    ('c', "çćĉċč"),
+    ('d', "đď"),
+    ('g', "ğĝġģ"),
+    ('l', "łĺļľ"),
+    ('n', "ñńņň"),
+    ('r', "řŕ"),
+    ('s', "śŝşš"),
+    ('t', "ťţ"),
+    ('z', "źżž"),
+    ('s', "ß"),
+];
+
 fn fold_char(c: char) -> char {
-    match c {
-        'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
-        'é' | 'è' | 'ê' | 'ë' => 'e',
-        'í' | 'ì' | 'î' | 'ï' => 'i',
-        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
-        'ú' | 'ù' | 'û' | 'ü' => 'u',
-        'ç' => 'c',
-        'ñ' => 'n',
-        'ş' => 's',
-        'ğ' => 'g',
-        'ı' => 'i',
-        _ => c,
+    if c.is_ascii() {
+        return c;
     }
+    FOLD_GROUPS.iter().find(|(_, group)| group.contains(c)).map(|(base, _)| *base).unwrap_or(c)
 }
 
 fn is_sep(c: char) -> bool {
@@ -63,7 +67,10 @@ fn folded_chars_and_bounds(name: &str) -> (Vec<char>, Vec<bool>, String) {
     let mut prev_is_lower = false;
     for raw in name.chars() {
         let is_upper = raw.is_uppercase();
-        for lc in raw.to_lowercase().filter(|&c| c != '\u{307}') {
+        for lc in raw.to_lowercase() {
+            if is_combining_mark(lc) {
+                continue;
+            }
             let fc = fold_char(lc);
             let bound = prev_is_sep || (prev_is_lower && is_upper && fc.is_alphanumeric());
             chars.push(fc);
@@ -895,6 +902,17 @@ mod tests {
         assert!(smart_score("Discord", "discrd") >= 40);
         assert_eq!(smart_score("Calculator", "zzzz"), 0);
         assert!(smart_score("Configurações", &fold("configuracoes")) == 130);
+    }
+
+    #[test]
+    fn fold_strips_vietnamese_and_decomposed_accents() {
+        assert_eq!(fold("Cốc Cốc"), "coc coc");
+        assert_eq!(fold("Trợ giúp WinRAR"), "tro giup winrar");
+        assert_eq!(fold("Đồng hồ"), "dong ho");
+        assert_eq!(fold("Cafe\u{0301}"), "cafe");
+        assert_eq!(fold("Configurações"), "configuracoes");
+        assert_eq!(smart_score("Cốc Cốc", "coc"), 110);
+        assert_eq!(smart_score("Trợ giúp WinRAR", "giup"), 90);
     }
 
     #[test]

@@ -212,6 +212,7 @@ struct LApp {
     lower: String,
     usage: i32,
     words: String,
+    exe: String,
 }
 const SETTINGS: &[(&str, &str, &str)] = &[
     ("Wi‑Fi", "wifi rede sem fio internet wireless network", "wifi"),
@@ -658,6 +659,47 @@ fn free_height() -> f32 {
 pub fn fold(t: &str) -> String {
     smart::fold(t)
 }
+pub fn fold_text(t: &str) -> String {
+    smart::fold(t)
+}
+const SHARED_HOST_EXES: [&str; 14] = ["wscript", "cscript", "cmd", "powershell", "pwsh", "rundll32", "explorer", "mmc", "control", "msiexec", "update", "chrome_proxy", "msedge_proxy", "javaw"];
+fn exe_alias(target: &str) -> String {
+    let file = target.rsplit(['\\', '/']).next().unwrap_or("");
+    let Some((stem, ext)) = file.rsplit_once('.') else { return String::new() };
+    if !ext.eq_ignore_ascii_case("exe") {
+        return String::new();
+    }
+    let stem = fold(stem);
+    if SHARED_HOST_EXES.contains(&stem.as_str()) { String::new() } else { stem }
+}
+fn keep_unique_aliases(apps: &mut [LApp]) {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for a in apps.iter().filter(|a| !a.exe.is_empty()) {
+        *seen.entry(a.exe.clone()).or_insert(0) += 1;
+    }
+    for a in apps.iter_mut() {
+        if seen.get(&a.exe).copied().unwrap_or(0) > 1 {
+            a.exe.clear();
+        }
+    }
+}
+fn app_score(a: &LApp, q: &str) -> i32 {
+    let mut sc = score(&a.name, q);
+    if !a.words.is_empty() && sc < 95 {
+        let pos = a.words.match_indices(q).map(|m| m.0).find(|&p| p == 0 || a.words.as_bytes()[p - 1] == b' ');
+        if pos.is_some() {
+            sc = 95;
+        }
+    }
+    if !a.exe.is_empty() && sc < 95 {
+        if a.exe == q {
+            sc = 95;
+        } else if q.chars().count() >= 3 && a.exe.starts_with(q) {
+            sc = sc.max(60);
+        }
+    }
+    sc
+}
 /// 0 = não casa. Começo do nome > começo de uma palavra > CamelCase > acrônimo > múltiplos termos > subcadeia > erro de 1 letra
 fn score(name: &str, q: &str) -> i32 {
     smart::smart_score(name, q)
@@ -1009,6 +1051,7 @@ const OWN: &[(&str, &str, &str)] = &[
 static APPS_AT: AtomicU64 = AtomicU64::new(0);
 fn load_apps() {
     let mut found: Vec<LApp> = Vec::new();
+    let mut known: Vec<crate::apps_extras::KnownApp> = Vec::new();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(w!("shell:AppsFolder"), None) {
@@ -1020,14 +1063,20 @@ fn load_apps() {
                     let (n, p) = (from_w(name.as_wide()), from_w(parse.as_wide()));
                     CoTaskMemFree(Some(name.0 as *const c_void));
                     CoTaskMemFree(Some(parse.0 as *const c_void));
+                    let alvo = crate::apps_extras::link_target(&item);
+                    known.push(crate::apps_extras::KnownApp { name: n.clone(), target: alvo.clone() });
                     // atalho do Menu Iniciar para um programa que não existe mais: fica de fora
                     let quebrado = p.as_bytes().get(1) == Some(&b':') && p.as_bytes().get(2) == Some(&b'\\') && !std::path::Path::new(&p).exists();
                     if !skip(&n, &p) && !quebrado {
-                        found.push(LApp { lower: fold(&n), name: n, parsing: p, ..Default::default() });
+                        found.push(LApp { lower: fold(&n), name: n, parsing: p, exe: exe_alias(&alvo), ..Default::default() });
                     }
                 }
             }
         }
+    }
+    for extra in crate::apps_extras::discover(&known) {
+        let alvo = crate::apps_extras::icon_source(&extra.path);
+        found.push(LApp { lower: fold(&extra.name), name: extra.name, exe: exe_alias(&alvo), parsing: extra.path, ..Default::default() });
     }
     found.sort_by(|a, b| a.lower.cmp(&b.lower));
     found.dedup_by(|a, b| a.lower == b.lower);
@@ -1075,6 +1124,7 @@ fn load_apps() {
             a.usage = u;
         }
     }
+    keep_unique_aliases(&mut found);
     with_dados(|d| d.apps = found);
     APPS_AT.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
     post(WM_SP_APPS, 0, 0);
@@ -1316,8 +1366,9 @@ fn imagem_do_app(r: &Res, px: i32) -> Option<(ui::Img, bool)> {
 }
 /// a imagem do app, se é pequena e se é um ícone no formato do Mac (pacote ou ícone próprio, GitHub #69)
 fn imagem_do_app_mac(r: &Res, px: i32) -> Option<(ui::Img, bool, bool)> {
+    let file_target = crate::apps_extras::is_file_target(&r.target);
     let exe = if r.target.to_ascii_lowercase().ends_with(".exe") { r.target.clone() } else { String::new() };
-    let icon_exe = if exe.is_empty() { apps::apps_folder_icon_exe(&r.target) } else { String::new() };
+    let icon_exe = if exe.is_empty() && !file_target { apps::apps_folder_icon_exe(&r.target) } else { String::new() };
     let png = apps::launcher_icon_path(&r.name, &exe, &icon_exe);
     if let Some(mut i) = if png.is_empty() { None } else { ui::load_png(&png) } {
         if apps::is_custom_icon_path(&png) {
@@ -1325,7 +1376,7 @@ fn imagem_do_app_mac(r: &Res, px: i32) -> Option<(ui::Img, bool, bool)> {
         }
         return Some((i, false, true));
     }
-    let t = format!("shell:AppsFolder\\{}", r.target);
+    let t = if file_target { crate::apps_extras::icon_source(&r.target) } else { format!("shell:AppsFolder\\{}", r.target) };
     let mut i = ui::shell_image(&t, 256, true).or_else(|| ui::shell_image(&t, px, false)).or_else(|| if exe.is_empty() { None } else { ui::shell_image(&exe, 256, true) })?;
     let before = i.w;
     ui::trim_to_square(&mut i);
@@ -2127,14 +2178,7 @@ fn rebuild() {
     let mut apps_r: Vec<Res> = Vec::new();
     with_dados(|d| {
         for a in &d.apps {
-            let mut sc = score(&a.name, &q);
-            if !a.words.is_empty() && sc < 95 {
-                // apelido: "settings" acha o Ajustes do Sistema
-                let pos = a.words.match_indices(q.as_str()).map(|m| m.0).find(|&p| p == 0 || a.words.as_bytes()[p - 1] == b' ');
-                if pos.is_some() {
-                    sc = 95;
-                }
-            }
+            let mut sc = app_score(a, &q);
             if sc == 0 || !chip_allows(Kind::App, &a.name) {
                 continue;
             }
@@ -4041,7 +4085,7 @@ fn open_row_ex(rowi: i32, reveal: bool, admin: bool) {
     match r.kind {
         Kind::App => {
             let target = format!("shell:AppsFolder\\{}", r.target);
-            if !reveal && r.target.contains(":\\") && r.target.to_lowercase().ends_with(".exe") {
+            if !reveal && crate::apps_extras::is_file_target(&r.target) {
                 if !admin && r.target.to_lowercase().ends_with(&nomes::EXE_SETTINGS.to_lowercase()) {
                     shell::open_settings("");
                 } else {

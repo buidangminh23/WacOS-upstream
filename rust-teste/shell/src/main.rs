@@ -27,6 +27,7 @@ mod sem_windows; // valores do registro do usuário que escondem telas do Window
 mod falhas; // "X fechou inesperadamente." no lugar do "X parou de funcionar" (crash_mac)
 mod emoji_ponte; // Win+. / Win+; para o nosso painel de emojis (por enquanto o do Windows)
 mod apps;
+mod apps_extras;
 mod atalhos;
 mod bloqueio;
 mod bloqueio_midia;
