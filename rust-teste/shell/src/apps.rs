@@ -1851,7 +1851,7 @@ fn is_chromium(exe: &str) -> bool {
     std::path::Path::new(&format!("{dir}\\chrome_100_percent.pak")).exists() || std::path::Path::new(&format!("{dir}\\resources\\app.asar")).exists()
 }
 /// "{GUID-de-pasta-conhecida}\resto\app.exe" -> caminho real
-fn expand_known_folder(p: &str) -> String {
+pub(crate) fn expand_known_folder(p: &str) -> String {
     if p.len() < 40 || !p.starts_with('{') {
         return p.into();
     }

@@ -21,30 +21,156 @@ pub struct InstantAnswer {
     pub detail: String,
 }
 
-/// Folds Portuguese/Latin accents and lowercases for accent-insensitive matching.
 pub fn fold(t: &str) -> String {
-    const FROM: &str = "áàâãäéèêëíìîïóòôõöúùûüçñ";
-    const TO: &str = "aaaaaeeeeiiiiooooouuuucn";
-    t.to_lowercase()
-        .chars()
-        .map(|c| match FROM.chars().position(|f| f == c) {
-            Some(i) => TO.chars().nth(i).unwrap(),
-            None => c,
-        })
-        .collect()
+    t.to_lowercase().chars().filter(|c| !is_combining_mark(*c)).map(fold_char).collect()
 }
 
+fn is_combining_mark(c: char) -> bool {
+    ('\u{0300}'..='\u{036F}').contains(&c)
+}
+
+const FOLD_GROUPS: [(char, &str); 16] = [
+    ('a', "àáâãäåāăąạảấầẩẫậắằẳẵặ"),
+    ('e', "èéêëēĕėęěẹẻẽếềểễệ"),
+    ('i', "ìíîïĩīĭįıỉị"),
+    ('o', "òóôõöøōŏőơọỏốồổỗộớờởỡợ"),
+    ('u', "ùúûüũūŭůűųưụủứừửữự"),
+    ('y', "ýÿỳỵỷỹ"),
+    ('c', "çćĉċč"),
+    ('d', "đď"),
+    ('g', "ğĝġģ"),
+    ('l', "łĺļľ"),
+    ('n', "ñńņň"),
+    ('r', "řŕ"),
+    ('s', "śŝşš"),
+    ('t', "ťţ"),
+    ('z', "źżž"),
+    ('s', "ß"),
+];
+
 fn fold_char(c: char) -> char {
-    match c {
-        'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
-        'é' | 'è' | 'ê' | 'ë' => 'e',
-        'í' | 'ì' | 'î' | 'ï' => 'i',
-        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
-        'ú' | 'ù' | 'û' | 'ü' => 'u',
-        'ç' => 'c',
-        'ñ' => 'n',
-        _ => c,
+    if c.is_ascii() {
+        return c;
     }
+    FOLD_GROUPS.iter().find(|(_, group)| group.contains(c)).map(|(base, _)| *base).unwrap_or(c)
+}
+
+const TELEX_TONES: [(char, [&str; 5]); 12] = [
+    ('a', ["á", "à", "ả", "ã", "ạ"]),
+    ('ă', ["ắ", "ằ", "ẳ", "ẵ", "ặ"]),
+    ('â', ["ấ", "ầ", "ẩ", "ẫ", "ậ"]),
+    ('e', ["é", "è", "ẻ", "ẽ", "ẹ"]),
+    ('ê', ["ế", "ề", "ể", "ễ", "ệ"]),
+    ('i', ["í", "ì", "ỉ", "ĩ", "ị"]),
+    ('o', ["ó", "ò", "ỏ", "õ", "ọ"]),
+    ('ô', ["ố", "ồ", "ổ", "ỗ", "ộ"]),
+    ('ơ', ["ớ", "ờ", "ở", "ỡ", "ợ"]),
+    ('u', ["ú", "ù", "ủ", "ũ", "ụ"]),
+    ('ư', ["ứ", "ừ", "ử", "ữ", "ự"]),
+    ('y', ["ý", "ỳ", "ỷ", "ỹ", "ỵ"]),
+];
+const TELEX_TONE_KEYS: [char; 5] = ['s', 'f', 'r', 'x', 'j'];
+const TELEX_MAX_VARIANTS: usize = 48;
+
+fn telex_shape(c: char) -> Option<(char, char)> {
+    Some(match c {
+        'ă' => ('a', 'w'),
+        'â' => ('a', 'a'),
+        'ê' => ('e', 'e'),
+        'ô' => ('o', 'o'),
+        'ơ' => ('o', 'w'),
+        'ư' => ('u', 'w'),
+        'đ' => ('d', 'd'),
+        _ => return None,
+    })
+}
+
+fn telex_split(c: char) -> (char, Option<char>, Option<char>) {
+    let mut plain = c;
+    let mut tone = None;
+    for (base, toned) in TELEX_TONES {
+        if let Some(i) = toned.iter().position(|t| t.starts_with(c)) {
+            plain = base;
+            tone = Some(TELEX_TONE_KEYS[i]);
+            break;
+        }
+    }
+    match telex_shape(plain) {
+        Some((base, key)) => (base, Some(key), tone),
+        None => (plain, None, tone),
+    }
+}
+
+fn telex_insertions(base: &[char], keys: &[(usize, char)], out: &mut Vec<String>) {
+    let Some((&(min, key), rest)) = keys.split_first() else {
+        let word: String = base.iter().collect();
+        if !out.contains(&word) {
+            out.push(word);
+        }
+        return;
+    };
+    for at in min..=base.len() {
+        if out.len() >= TELEX_MAX_VARIANTS {
+            return;
+        }
+        let mut next = base.to_vec();
+        next.insert(at, key);
+        let shifted: Vec<(usize, char)> = rest.iter().map(|&(m, k)| (if m >= at { m + 1 } else { m }, k)).collect();
+        telex_insertions(&next, &shifted, out);
+    }
+}
+
+fn telex_word(word: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for w_alone in [false, true] {
+        let mut base: Vec<char> = Vec::new();
+        let mut keys: Vec<(usize, char)> = Vec::new();
+        let mut used_w = false;
+        for c in word.chars() {
+            let (plain, shape, tone) = telex_split(c);
+            if w_alone && plain == 'u' && shape == Some('w') {
+                base.push('w');
+                used_w = true;
+            } else {
+                base.push(plain);
+                if let Some(k) = shape {
+                    keys.push((base.len(), k));
+                }
+            }
+            if let Some(k) = tone {
+                keys.push((base.len(), k));
+            }
+        }
+        if w_alone && !used_w {
+            break;
+        }
+        telex_insertions(&base, &keys, &mut out);
+    }
+    out
+}
+
+pub fn telex_keystrokes(query: &str) -> Vec<String> {
+    let lower = query.to_lowercase();
+    if !lower.chars().any(|c| telex_split(c) != (c, None, None)) {
+        return Vec::new();
+    }
+    let mut variants = vec![String::new()];
+    for word in lower.split_whitespace() {
+        let options = telex_word(word);
+        let mut next = Vec::new();
+        'fill: for prefix in &variants {
+            for option in &options {
+                if next.len() >= TELEX_MAX_VARIANTS {
+                    break 'fill;
+                }
+                next.push(if prefix.is_empty() { option.clone() } else { format!("{prefix} {option}") });
+            }
+        }
+        variants = next;
+    }
+    let folded = fold(&lower);
+    variants.retain(|v| !v.is_empty() && *v != folded);
+    variants
 }
 
 fn is_sep(c: char) -> bool {
@@ -60,6 +186,9 @@ fn folded_chars_and_bounds(name: &str) -> (Vec<char>, Vec<bool>, String) {
     for raw in name.chars() {
         let is_upper = raw.is_uppercase();
         for lc in raw.to_lowercase() {
+            if is_combining_mark(lc) {
+                continue;
+            }
             let fc = fold_char(lc);
             let bound = prev_is_sep || (prev_is_lower && is_upper && fc.is_alphanumeric());
             chars.push(fc);
@@ -847,6 +976,31 @@ mod tests {
         assert!(smart_score("Discord", "discrd") >= 40);
         assert_eq!(smart_score("Calculator", "zzzz"), 0);
         assert!(smart_score("Configurações", &fold("configuracoes")) == 130);
+    }
+
+    #[test]
+    fn fold_strips_vietnamese_and_decomposed_accents() {
+        assert_eq!(fold("Cốc Cốc"), "coc coc");
+        assert_eq!(fold("Trợ giúp WinRAR"), "tro giup winrar");
+        assert_eq!(fold("Đồng hồ"), "dong ho");
+        assert_eq!(fold("Cafe\u{0301}"), "cafe");
+        assert_eq!(fold("Configurações"), "configuracoes");
+        assert_eq!(smart_score("Cốc Cốc", "coc"), 110);
+        assert_eq!(smart_score("Trợ giúp WinRAR", "giup"), 90);
+    }
+
+    #[test]
+    fn telex_keystrokes_recover_what_was_typed() {
+        assert!(telex_keystrokes("ưord").contains(&"word".to_string()));
+        assert!(telex_keystrokes("ẽcel").contains(&"excel".to_string()));
+        assert!(telex_keystrokes("têl").contains(&"tele".to_string()));
+        assert!(telex_keystrokes("pơershell").contains(&"powershell".to_string()));
+        assert!(telex_keystrokes("đicord").contains(&"ddicord".to_string()));
+        assert!(telex_keystrokes("chrome").is_empty());
+        assert!(telex_keystrokes("").is_empty());
+        assert!(telex_keystrokes("ấầẩẫậ ắằẳẵặ ếềểễệ").len() <= TELEX_MAX_VARIANTS);
+        let best = telex_keystrokes("ưord").iter().map(|t| smart_score("Word", t)).max().unwrap_or(0);
+        assert_eq!(best, 130);
     }
 
     #[test]
