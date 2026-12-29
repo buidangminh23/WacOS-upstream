@@ -425,6 +425,7 @@ fn skip(n: &str, parsing: &str) -> bool {
 /// thread de fundo: lista os apps e já carrega os ícones
 fn loader() {
     let mut found: Vec<LApp> = Vec::new();
+    let mut known: Vec<crate::apps_extras::KnownApp> = Vec::new();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(w!("shell:AppsFolder"), None) {
@@ -436,6 +437,7 @@ fn loader() {
                     let a = LApp { name: from_w(name.as_wide()), parsing: from_w(parse.as_wide()), ..Default::default() };
                     CoTaskMemFree(Some(name.0 as *const _));
                     CoTaskMemFree(Some(parse.0 as *const _));
+                    known.push(crate::apps_extras::KnownApp { name: a.name.clone(), target: crate::apps_extras::link_target(&item) });
                     if !skip(&a.name, &a.parsing) {
                         found.push(a);
                     }
@@ -465,6 +467,11 @@ fn loader() {
             if !found.iter().any(|a| a.parsing.to_lowercase().ends_with(&low)) {
                 found.push(LApp { name: nome.to_string(), parsing: caminho.to_string_lossy().into_owned(), proprio: true, ..Default::default() });
             }
+        }
+    }
+    for extra in crate::apps_extras::discover(&known) {
+        if !found.iter().any(|a| a.parsing.eq_ignore_ascii_case(&extra.path) || a.name.eq_ignore_ascii_case(&extra.name)) {
+            found.push(LApp { name: extra.name, parsing: extra.path, proprio: true, ..Default::default() });
         }
     }
     // itens adicionados manualmente pelo menu de contexto (Mesa / Finder)
@@ -548,7 +555,7 @@ fn loader() {
             (a.w, a.h, a.px, a.mac) = (i.w, i.h, i.px, true);
             continue;
         }
-        let src = if a.proprio { a.parsing.clone() } else { format!("shell:AppsFolder\\{}", a.parsing) };
+        let src = if a.proprio { crate::apps_extras::icon_source(&a.parsing) } else { format!("shell:AppsFolder\\{}", a.parsing) };
         if let Some(mut i) = ui::shell_image(&src, 256, false) {
             ui::trim_to_square(&mut i);
             ui::downscale(&mut i, keep);
