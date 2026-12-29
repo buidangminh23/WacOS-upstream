@@ -118,6 +118,12 @@ fn tabela(l: usize) -> Option<&'static [(&'static str, &'static str)]> {
         _ => return None,
     })
 }
+#[test]
+fn focus_menu_visibility_has_an_english_translation() {
+    let label = tabela(EN).unwrap().iter().rev().find(|(key, _)| *key == "Mostrar Quando Ativo");
+    assert_eq!(label.map(|(_, value)| *value), Some("Show When Active"));
+}
+
 pub fn map_for(l: usize) -> Option<&'static HashMap<&'static str, &'static str>> {
     let t = tabela(l)?;
     let d = &mut DICTS.get()[l];

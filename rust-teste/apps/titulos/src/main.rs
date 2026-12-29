@@ -95,6 +95,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             }
             LRESULT(0)
         }
+        WM_TIMER if w_.0 == 1 => {
+            janelas::recolher32();
+            LRESULT(0)
+        }
         WM_CLOSE => {
             let _ = DestroyWindow(h);
             LRESULT(0)
@@ -137,7 +141,8 @@ fn main() {
             log!("janelas_mac=0 no ajustes.txt: nada a fazer");
         }
         janelas::start();
-        win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_foreground, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        let _ = SetTimer(wnd, 1, 1000, None);
+        win_events::set(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, on_foreground, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);

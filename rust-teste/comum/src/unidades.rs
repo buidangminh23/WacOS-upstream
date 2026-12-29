@@ -358,13 +358,14 @@ pub fn timer_frase(q: &str) -> Option<u32> {
         min * 60.0 // só o número: minutos
     } else if let Some((m, s)) = resto.split_once(':') {
         // 1:30 = 1 min 30 s; 1:00:00 = 1 hora
-        let (h, m, s) = match s.split_once(':') {
-            Some((mm, ss)) => (m, mm, ss),
-            None => ("0", m, s),
+        let (h, m, s, com_horas) = match s.split_once(':') {
+            Some((mm, ss)) => (m, mm, ss, true),
+            None => ("0", m, s, false),
         };
         let field = |t: &str| t.parse::<u32>().ok().filter(|_| t.bytes().all(|b| b.is_ascii_digit()));
         let (hours, minutes, seconds) = (field(h)?, field(m)?, field(s)?);
-        if hours > 24 || minutes >= 60 || seconds >= 60 {
+        // "90:00" (sem as horas) continua valendo 90 minutos, como antes
+        if hours > 24 || (com_horas && minutes >= 60) || minutes > 1440 || seconds >= 60 {
             return None;
         }
         f64::from(hours * 3600 + minutes * 60 + seconds)
@@ -493,11 +494,11 @@ mod tests {
     fn validates_clock_timer_fields() {
         for (value, seconds) in [
             ("0:01", 1), ("59:59", 3599), ("23:59:59", 86399), ("24:00:00", 86400),
-            ("90", 5400), ("90 min", 5400), ("1h", 3600),
+            ("90", 5400), ("90 min", 5400), ("1h", 3600), ("90:00", 5400),
         ] {
             assert_eq!(timer_frase(&format!("timer {value}")), Some(seconds), "{value}");
         }
-        for value in ["0:00", "60:00", "1:60:00", "1:00:60", "24:00:01", "1::3", "2:+1", "1:2:3:4", "4294967295:01:00"] {
+        for value in ["0:00", "1441:00", "1:60:00", "1:00:60", "24:00:01", "1::3", "2:+1", "1:2:3:4", "4294967295:01:00"] {
             assert_eq!(timer_frase(&format!("timer {value}")), None, "{value}");
         }
     }

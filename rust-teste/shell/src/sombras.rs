@@ -346,11 +346,16 @@ fn handle_with_desktop(h: HWND, active_guid: Option<GUID>) {
         }
         return;
     }
-    if !st.sombras.contains_key(&key) {
+    if !s().sombras.contains_key(&key) {
         let Some(x) = Sombra::create(h) else { return };
-        st.sombras.insert(key, x);
+        s().sombras.insert(key, x);
     }
-    let x = st.sombras.get_mut(&key).unwrap();
+    update_shadow(&mut s().sombras, h);
+}
+
+fn update_shadow(shadows: &mut HashMap<isize, Sombra>, h: HWND) {
+    // A janela pode ter sumido durante as chamadas ao Windows. Ignore a atualização obsoleta.
+    let Some(x) = shadows.get_mut(&(h.0 as isize)) else { return };
     x.tahoe = liquid::on(); // Tahoe: sombra medida no macOS 26
     x.dark = ui::dark();
     unsafe { x.update(active(h)) };
@@ -387,11 +392,7 @@ fn update_all() {
             }
             continue;
         }
-        if let Some(x) = s().sombras.get_mut(&k) {
-            x.tahoe = liquid::on();
-            x.dark = ui::dark();
-            unsafe { x.update(active(h)) };
-        }
+        update_shadow(&mut s().sombras, h);
     }
 }
 
@@ -675,14 +676,18 @@ pub fn start() {
     st.hooks[2] = crate::win_events::set(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, on_event, 0, f); // destruir, mostrar, esconder
     st.hooks[3] = crate::win_events::set(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, on_event, 0, f);
     jogo::gancho_posicao(on_event, f); // sai no modo jogo (jogo.rs)
-    st.enum_active_guid = crate::espacos::active_id().map(guid_from_bytes);
+    // Os ganchos já estão ativos durante a primeira enumeração.
+    exclusivo(|| {
+        let active_guid = crate::espacos::active_id().map(guid_from_bytes);
+        s().enum_active_guid = active_guid;
+        unsafe { let _ = EnumWindows(Some(enum_cb), LPARAM(0)); }
+        s().enum_active_guid = None;
+    });
     unsafe {
-        let _ = EnumWindows(Some(enum_cb), LPARAM(0));
         if CONFERE.load(std::sync::atomic::Ordering::Relaxed) == 0 {
             CONFERE.store(SetTimer(None, 0, 2000, Some(confere_proc)), std::sync::atomic::Ordering::Relaxed);
         }
     }
-    s().enum_active_guid = None;
 }
 /// a conferência periódica das sombras (o relógio de conferir)
 static CONFERE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -864,6 +869,13 @@ pub fn stop() {
 #[cfg(test)]
 mod sombras_tests {
     use super::*;
+
+    #[test]
+    fn refresh_skips_an_owner_whose_shadow_was_removed() {
+        let mut shadows = HashMap::new();
+        update_shadow(&mut shadows, HWND(42usize as *mut _));
+        assert!(shadows.is_empty());
+    }
 
     #[test]
     fn should_keep_shadow_on_switch_filters_other_desktops_and_ineligible() {
